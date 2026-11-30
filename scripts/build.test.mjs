@@ -1,5 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { separarScriptBabel, compilar, montarHtml, montarOuvidoria } from './build.mjs';
 
 const CDN = '<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.2/babel.min.js"></script>';
@@ -45,4 +48,19 @@ test('monta o formulário da ouvidoria com URL e chave do index.html', () => {
   const r = montarOuvidoria("a='__SUPA_URL__';b='__SUPA_KEY__';", "SUPA_URL = 'https://x.supabase.co';\nSUPA_KEY = 'chave123';");
   assert.equal(r, "a='https://x.supabase.co';b='chave123';");
   assert.throws(() => montarOuvidoria('x', 'sem nada'), /não encontrados/);
+});
+
+test('todo hook do React usado sem prefixo no index.html está declarado no topo', () => {
+  const raiz = join(dirname(fileURLToPath(import.meta.url)), '..');
+  const { codigo } = separarScriptBabel(readFileSync(join(raiz, 'index.html'), 'utf8'));
+  const m = codigo.match(/const\s*\{([^}]+)\}\s*=\s*React\s*;/);
+  assert.ok(m, 'declaração const { ... } = React não encontrada');
+  const declarados = new Set(m[1].split(',').map((s) => s.trim()).filter(Boolean));
+  const hooks = ['useState', 'useEffect', 'useCallback', 'useMemo', 'useRef', 'useReducer', 'useContext', 'useLayoutEffect'];
+  for (const h of hooks) {
+    const usadoSemPrefixo = new RegExp(`(?<!React\\.)\\b${h}\\s*\\(`).test(codigo);
+    if (usadoSemPrefixo) {
+      assert.ok(declarados.has(h), `Hook ${h} usado sem React. mas não declarado em const { ... } = React`);
+    }
+  }
 });
