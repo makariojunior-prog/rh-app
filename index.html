@@ -234,7 +234,7 @@
     const SETORES_PADRAO = ["Produção","Logística","Administrativo","Comercial","Loja Cantina"];
     const DIAS_SF = ["SEG","TER","QUA","QUI","SEX"];
     // Existem DOIS benefícios "Caju" distintos, com regras próprias (ver calcularColab):
-    const CAJU100_VALOR_DIA = 5;    // Caju R$100 — R$5,00 por dia trabalhado (mesmo critério de desconto do VT)
+    const CAJU100_VALOR_DIA = 5;    // Caju R$100 — R$5,00 por dia útil do mês seguinte (menos faltas/atestados do período)
     const CAJU200_VALOR_MENSAL = 200; // Caju R$200 — assiduidade/pontualidade, valor cheio do mês
     const DIAS_SS = ["SEG","TER","QUA","QUI","SEX","SAB"];
     const DIA_LABEL = {SEG:"Seg",TER:"Ter",QUA:"Qua",QUI:"Qui",SEX:"Sex",SAB:"Sáb"};
@@ -587,6 +587,72 @@
       };
     }
     // ===== DSR:FIM =====
+
+    // ===== FOLHA_REGRAS:INICIO =====
+    // Desligamento (quem sai da folha mensal e vai para a rescisão) e Caju R$100 antecipado.
+    // Bloco PURO: scripts/folha-regras.test.mjs extrai estas linhas e testa o código que vai ao ar.
+
+    // Onde o colaborador entra no fechamento do mês de referência:
+    //   'mensal'         → folha mensal normal
+    //   'rescisao'       → fora da folha; fechar pela rescisão
+    //   'desligado_antes'→ saiu antes do período; não entra em nenhuma das duas
+    // iniPeriodo = dia 26 do mês anterior · fimMes = último dia do mês de referência.
+    // fimMes (e não o dia 25) é o limite para quem sai/recebe aviso entre o dia 26 e o fim do
+    // mês, com a folha ainda aberta. Folhas antigas continuam incluindo quem saiu depois delas.
+    function classificarDesligamento(reg, iniPeriodo, fimMes) {
+      if (!reg) return 'mensal';
+      const saida = reg.data_encerramento || '';
+      if (saida && saida < iniPeriodo) return 'desligado_antes';
+      if (saida && saida <= fimMes) return 'rescisao';
+      if (reg.em_desligamento) {
+        const inicio = reg.desligamento_aviso || reg.desligamento_previsto || '';
+        if (!inicio || inicio <= fimMes) return 'rescisao';
+      }
+      return 'mensal';
+    }
+
+    // Um registro por nome. Em recontratação (mesmo nome), vale o cadastro ativo;
+    // entre desligados, o de encerramento mais recente.
+    function indexarDesligamentos(registros, normalizar) {
+      const mapa = {};
+      (registros || []).forEach(r => {
+        const k = normalizar(r.nome);
+        if (!k) return;
+        const atual = mapa[k];
+        if (!atual) { mapa[k] = r; return; }
+        if (r.ativo && !atual.ativo) { mapa[k] = r; return; }
+        if (!r.ativo && !atual.ativo && String(r.data_encerramento || '') > String(atual.data_encerramento || '')) mapa[k] = r;
+      });
+      return mapa;
+    }
+
+    // Dias úteis de um mês pela jornada (mes de 1 a 12). Domingo e feriado nunca contam.
+    function diasUteisDoMes(ano, mes, jornada, feriadosLista) {
+      const feriadosSet = new Set(feriadosLista || []);
+      const dias = [];
+      const total = new Date(ano, mes, 0).getDate();
+      for (let dia = 1; dia <= total; dia++) {
+        const dow = new Date(ano, mes - 1, dia, 12).getDay();
+        const iso = `${ano}-${String(mes).padStart(2, '0')}-${String(dia).padStart(2, '0')}`;
+        if (dow === 0 || (jornada === 'SEG-SEX' && dow === 6) || feriadosSet.has(iso)) continue;
+        dias.push(iso);
+      }
+      return dias;
+    }
+
+    // Caju R$100: pago pelos dias úteis do MÊS SEGUINTE ao de referência.
+    //   diasInformados: quantidade ajustada na tela (substitui a do calendário), ou null
+    //   férias e experiência no mês seguinte não pagam
+    //   descontos: faltas + atestados de dia inteiro do período de referência
+    function calcularCaju100({ diasMes, diasInformados, fimExperiencia, diasFerias, descontos, valorDia }) {
+      const feriasSet = new Set(diasFerias || []);
+      const elegiveis = diasMes.filter(iso => !feriasSet.has(iso) && !(fimExperiencia && iso <= fimExperiencia));
+      const naoPagos = diasMes.length - elegiveis.length;
+      const diasBase = diasInformados === null || diasInformados === undefined ? diasMes.length : diasInformados;
+      const dias = elegiveis.length === 0 ? 0 : Math.max(0, diasBase - naoPagos - (descontos || 0));
+      return { diasBase, naoPagos, descontos: descontos || 0, dias, valor: dias * valorDia };
+    }
+    // ===== FOLHA_REGRAS:FIM =====
 
     // ===== DOMINIO:INICIO =====
     // Leiaute oficial "Importação Arquivo Texto | De Lançamentos" da Domínio Sistemas (Folha,
@@ -2175,6 +2241,7 @@
           salario:"", transporte:"", periculosidade:false,
           codigoDominio:"",
           jornada:"SEG-SAB",
+          emDesligamento:false, desligamentoAviso:"", desligamentoPrevisto:"",
           contaSalario:false, aditivoContrato:false, usoArmario:false,
           lgpd:false, imagem:false, camera:false, epiUniforme:false,
           acompanhamentoProducao:false, usoCelular:false, usoVeiculo:false,
@@ -2348,7 +2415,9 @@
             bancoAgencia:c.banco_agencia||'', bancoConta:c.banco_conta||'',
             salario:String(c.salario||''), transporte:String(c.transporte||''),
             periculosidade:!!c.periculosidade,
+            codigoDominio:c.codigo_dominio||'',
             jornada:c.jornada||'SEG-SAB',
+            emDesligamento:!!c.em_desligamento, desligamentoAviso:c.desligamento_aviso||'', desligamentoPrevisto:c.desligamento_previsto||'',
             contaSalario:!!c.conta_salario, aditivoContrato:!!c.aditivo_contrato,
             usoArmario:!!c.uso_armario, lgpd:!!c.lgpd, imagem:!!c.imagem,
             camera:!!c.camera, epiUniforme:!!c.epi_uniforme,
@@ -2407,6 +2476,8 @@
 
         const salvar = async () => {
           if(!form.nome.trim()){ setStatus({ok:false,msg:"Nome é obrigatório."}); return; }
+          if(form.emDesligamento && !form.encerramento && !form.desligamentoPrevisto){ setStatus({ok:false,msg:"Informe a data prevista de saída do colaborador em desligamento."}); return; }
+          if(form.emDesligamento && !temColunasDesligamento()){ setStatus({ok:false,msg:"❌ O banco ainda não tem os campos de desligamento (migration 20261130120000_rh_desligamento pendente). Nada foi salvo."}); return; }
           setLoading(true); setStatus(null);
           try {
             const payload = {
@@ -2441,6 +2512,12 @@
               termo_mudanca_horario:!!form.termoMudancaHorario,
               ativo:!form.encerramento, atualizado_em:new Date().toISOString()
             };
+            // Só envia os campos de desligamento se o banco já os tiver; senão o cadastro inteiro falharia.
+            if(temColunasDesligamento()){
+              payload.em_desligamento = !!form.emDesligamento;
+              payload.desligamento_aviso = form.emDesligamento ? (form.desligamentoAviso||null) : null;
+              payload.desligamento_previsto = form.emDesligamento ? (form.desligamentoPrevisto||null) : null;
+            }
             let data, error;
             if(editando.novo){
               payload.id = crypto.randomUUID();
@@ -2547,13 +2624,18 @@
           setLoading(false);
         };
 
+        // select('*') só traz as colunas que existem: sem a migration, a chave não aparece.
+        const temColunasDesligamento = () => [...lista, ...listaDesligados].some(c=>'em_desligamento' in c);
+
         const reativar = async c => {
           if(!await confirmar(`Reativar "${c.nome}"? O colaborador voltará a aparecer na folha.`,'Reativar Colaborador')) return;
           setLoading(true);
-          const {error} = await _supa.from('colaboradores').update({ativo:true,data_encerramento:null,atualizado_em:new Date().toISOString()}).eq('id',c.id);
+          const limpar = {ativo:true,data_encerramento:null,
+            ...(('em_desligamento' in c) ? {em_desligamento:false,desligamento_aviso:null,desligamento_previsto:null} : {})};
+          const {error} = await _supa.from('colaboradores').update({...limpar,atualizado_em:new Date().toISOString()}).eq('id',c.id);
           if(!error){
             setListaDesligados(prev=>prev.filter(x=>x.id!==c.id));
-            const novaLista = [...lista,{...c,ativo:true}].sort((a,b)=>a.nome.localeCompare(b.nome,'pt'));
+            const novaLista = [...lista,{...c,...limpar}].sort((a,b)=>a.nome.localeCompare(b.nome,'pt'));
             setLista(novaLista); setColabAPI(novaLista.map(mapearParaApp));
             setStatus({ok:true,msg:'✅ '+c.nome+' reativado.'});
           } else { setStatus({ok:false,msg:'❌ Erro: '+error.message}); }
@@ -2666,6 +2748,23 @@
                   </select>
                   <div style={{fontSize:11,color:C.muted,marginTop:4}}>Define se o sábado conta como dia útil para folha/ponto.</div>
                 </div>
+              </div>
+              <div style={{marginTop:4,padding:"12px 14px",borderRadius:8,background:form.emDesligamento?"#FEF3C7":"var(--c-subtle)",border:"1px solid "+(form.emDesligamento?"#F59E0B":C.border)}}>
+                <label style={{display:"flex",gap:8,alignItems:"center",cursor:"pointer",fontWeight:600,fontSize:13,color:form.emDesligamento?"#92400E":C.text}}>
+                  <input type="checkbox" checked={!!form.emDesligamento}
+                    onChange={e=>{const marcado=e.target.checked; setForm(p=>({...p,emDesligamento:marcado,desligamentoAviso:marcado&&!p.desligamentoAviso?toISO(new Date()):p.desligamentoAviso}));}}
+                    style={{width:15,height:15,cursor:"pointer"}}/>
+                  Em processo de desligamento
+                </label>
+                {form.emDesligamento ? (
+                  <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:"0 20px",marginTop:10,color:"#78350F"}}>
+                    <CampoForm label="Data do aviso / início" campo="desligamentoAviso" type="date" form={form} setForm={setForm}/>
+                    <CampoForm label="Data prevista de saída" campo="desligamentoPrevisto" type="date" form={form} setForm={setForm}/>
+                    <div style={{gridColumn:"1 / -1",fontSize:12}}>Sai da folha mensal e aparece em <strong>Folha → 🧾 Rescisões</strong>, a partir do mês da data do aviso. Continua ativo até a rescisão ser concluída com o preenchimento da <strong>Data de Encerramento</strong>.</div>
+                  </div>
+                ) : (
+                  <div style={{fontSize:11,color:C.muted,marginTop:4}}>Marque assim que o aviso for dado. Não preencha a Data de Encerramento antes de concluir a rescisão.</div>
+                )}
               </div>
             </div>
 
@@ -3038,6 +3137,7 @@
                         <tr key={c.id} style={{background:"#fff",borderBottom:`1px solid ${C.border}`}}>
                           <td style={{...s.td,fontWeight:600}}>
                             {c.nome}
+                            {c.em_desligamento&&<span style={{marginLeft:8,fontSize:10,background:"#FEF3C7",color:"#92400E",padding:"2px 7px",borderRadius:10,fontWeight:700,verticalAlign:"middle"}}>em desligamento{c.desligamento_previsto?" · saída "+fmtDate(c.desligamento_previsto):""}</span>}
                             {(function(){var h=new Date().toISOString().slice(0,10);return c.experiencia_90&&c.experiencia_90>=h?React.createElement('span',{style:{marginLeft:8,fontSize:10,background:"#EDE9FE",color:"#6D28D9",padding:"2px 7px",borderRadius:10,fontWeight:700,verticalAlign:"middle"}},"experiência"):null;})()}
                           </td>
                           <td style={{...s.td,color:C.muted,fontSize:12}}>{c.funcao||"—"}</td>
@@ -11335,8 +11435,12 @@
         const [folhaTab, setFolhaTab] = useState("contabilidade");
         const [historicoFolha, setHistoricoFolha] = useState([]);
         const [loadingHistFolha, setLoadingHistFolha] = useState(false);
-        const [terminadosMap, setTerminadosMap] = useState({});
-        const [excluidos, setExcluidos] = useState(()=>{ try{return new Set(JSON.parse(localStorage.getItem('rh_folha_excluidos_'+mesAno)||'[]'));}catch(e){return new Set();} });
+        // Desligamentos, pendências de rescisão e férias do mês seguinte (Caju R$100). A `chave`
+        // identifica empresa+mês: enquanto não bater com a tela, Salvar/exportar ficam bloqueados.
+        const DESLIG_VAZIO = {chave:null, indice:{}, feriasProx:{}, pontoExtra:{}, ausExtra:{}, pendAdiant:{}, pendCompras:{}, erro:null, aviso:null};
+        const [dadosDeslig, setDadosDeslig] = useState(DESLIG_VAZIO);
+        // Quantidade de dias do Caju R$100 ajustada na tela: {mesAno: {jornada: "25"}}
+        const [cajuDiasAjuste, setCajuDiasAjuste] = useState(()=>{ try{return JSON.parse(localStorage.getItem('rh_folha_caju_dias')||'{}');}catch(e){return {};} });
         const [comissoesMap, setComissoesMap] = useState({});
         const [ausenciasAuto, setAusenciasAuto] = useState({}); // atestados/férias dos módulos → status automático por dia
         // ── Exportação Domínio Sistemas (arquivo texto de lançamentos) ──
@@ -11348,8 +11452,7 @@
         useEffect(()=>{localStorage.setItem("rh_folha_marc",JSON.stringify(marcacoes));},[marcacoes]);
         useEffect(()=>{localStorage.setItem("rh_feriados",JSON.stringify(feriados));},[feriados]);
         useEffect(()=>{localStorage.setItem("rh_folha_ajustes",JSON.stringify(ajustes));},[ajustes]);
-        useEffect(()=>{ try{setExcluidos(new Set(JSON.parse(localStorage.getItem('rh_folha_excluidos_'+mesAno)||'[]')));}catch(e){setExcluidos(new Set());} },[mesAno]);
-        useEffect(()=>{ localStorage.setItem('rh_folha_excluidos_'+mesAno,JSON.stringify([...excluidos])); },[excluidos,mesAno]);
+        useEffect(()=>{localStorage.setItem("rh_folha_caju_dias",JSON.stringify(cajuDiasAjuste));},[cajuDiasAjuste]);
         useEffect(()=>{
           async function _loadComissoes(){
             const [m,a]=mesAno.split('/').map(Number);
@@ -11397,6 +11500,102 @@
           });
         },[empresaId]);
 
+        const diaDoRegistroPonto = (r) => ({
+          data:r.data,
+          previsto:{e1:r.previsto_e1,s1:r.previsto_s1,e2:r.previsto_e2,s2:r.previsto_s2},
+          real:{b1:r.real_b1,b2:r.real_b2,b3:r.real_b3,b4:r.real_b4},
+          horaExtra:r.hora_extra,
+          statusManual:r.status_manual||null
+        });
+        const eachDay = (ini, fim, cb) => {
+          if(!ini || !fim) return;
+          let dd = new Date(ini+'T12:00:00'); const end = new Date(fim+'T12:00:00');
+          while(dd <= end){ cb(toISO(new Date(dd))); dd.setDate(dd.getDate()+1); }
+        };
+        // {nomeKey: {iso: status}} a partir dos módulos Atestados e Férias
+        const montarMapaAusencias = (atestadosRows, feriasRows) => {
+          const mapa = {};
+          const marcar = (nome, iso, st) => {
+            const k = normalizarNome(nome); if(!k) return;
+            if(!mapa[k]) mapa[k] = {};
+            const atual = mapa[k][iso];
+            // Atestado tem prioridade sobre férias no mesmo dia (não sobrescreve atestado por férias).
+            if((atual==='atestado'||atual==='atestado_meio') && st==='ferias') return;
+            mapa[k][iso] = st;
+          };
+          (atestadosRows||[]).forEach(a=>{
+            const st = (a.periodo && a.periodo!=='dia_todo') ? 'atestado_meio' : 'atestado';
+            eachDay(a.inicio, a.fim, iso => marcar(a.colaborador_nome, iso, st));
+          });
+          (feriasRows||[]).forEach(x=>{
+            eachDay(x.gozo_inicio, x.gozo_fim, iso => marcar(x.nome, iso, 'ferias'));
+          });
+          return mapa;
+        };
+
+        useEffect(()=>{
+          if(!empresaId || !/^(0[1-9]|1[0-2])\/\d{4}$/.test(mesAno)) return;
+          let cancelado = false;
+          const chave = empresaId+'|'+mesAno;
+          const [m, a] = mesAno.split('/').map(Number);
+          const iniPer = toISO(new Date(a, m-2, 26)), fimPer = toISO(new Date(a, m-1, 25));
+          const fimMes = toISO(new Date(a, m, 0));
+          const iniProx = toISO(new Date(a, m, 1)), fimProx = toISO(new Date(a, m+1, 0));
+          const exigir = (res) => { if(res.error) throw res.error; return res.data||[]; };
+          const consultaFerias = (ini, fim) => _supa.from('ferias').select('nome,gozo_inicio,gozo_fim,status').eq('empresa_id',empresaId).not('status','in','(cancelado,nao_gozado)').lte('gozo_inicio',fim).gte('gozo_fim',ini);
+          setDadosDeslig(DESLIG_VAZIO);
+          (async()=>{
+            const BASE = 'nome,ativo,data_encerramento,funcao,setor,salario,transporte,periculosidade,jornada,experiencia_90';
+            let aviso = null;
+            let resColab = await _supa.from('colaboradores').select(BASE+',em_desligamento,desligamento_aviso,desligamento_previsto').eq('empresa_id',empresaId);
+            if(resColab.error && /desligamento/i.test(resColab.error.message||'')){
+              aviso = 'O banco ainda não tem os campos de desligamento (migration 20261130120000_rh_desligamento pendente). Só quem tem Data de Encerramento vai para Rescisões.';
+              resColab = await _supa.from('colaboradores').select(BASE).eq('empresa_id',empresaId);
+            }
+            const indice = indexarDesligamentos(exigir(resColab), normalizarNome);
+            const [resFerias, resAdiant, resCompras] = await Promise.all([
+              consultaFerias(iniProx, fimProx),
+              _supa.from('adiantamentos').select('colaborador_nome,valor,forma_desconto,mes_referencia').eq('empresa_id',empresaId).eq('status','pendente'),
+              _supa.from('compras').select('colaborador_nome,valor,mes_referencia').eq('empresa_id',empresaId).eq('status','pendente'),
+            ]);
+            const feriasProx = {};
+            Object.entries(montarMapaAusencias([], exigir(resFerias))).forEach(([k,dias])=>{
+              feriasProx[k] = Object.keys(dias).filter(iso=>iso>=iniProx && iso<=fimProx);
+            });
+            const agrupar = (rows) => rows.reduce((mapa,r)=>{ const k = normalizarNome(r.colaborador_nome); (mapa[k]=mapa[k]||[]).push(r); return mapa; }, {});
+            const pendAdiant = agrupar(exigir(resAdiant)), pendCompras = agrupar(exigir(resCompras));
+
+            // Quem sai depois do dia 25: a rescisão precisa do ponto até a data de saída.
+            let pontoExtra = {}, ausExtra = {};
+            const emRescisao = Object.entries(indice).filter(([,r])=>classificarDesligamento(r, iniPer, fimMes)==='rescisao');
+            const fimExt = emRescisao.map(([,r])=>r.data_encerramento||r.desligamento_previsto||'').sort().pop()||'';
+            if(fimExt > fimPer){
+              const chaves = new Set(emRescisao.map(([k])=>k));
+              const PAGE = 1000;
+              for(let from=0;;from+=PAGE){
+                const data = exigir(await _supa.from('registros_ponto').select('*').eq('empresa_id',empresaId).gt('data',fimPer).lte('data',fimExt).order('id',{ascending:true}).range(from, from+PAGE-1));
+                data.forEach(r=>{
+                  const k = normalizarNome(r.colaborador_nome);
+                  if(!chaves.has(k)) return;
+                  (pontoExtra[k]=pontoExtra[k]||{})[r.data] = diaDoRegistroPonto(r);
+                });
+                if(data.length<PAGE) break;
+              }
+              const diaSeguinte = toISO(new Date(a, m-1, 26));
+              const [resAt, resFe] = await Promise.all([
+                _supa.from('atestados').select('colaborador_nome,inicio,fim,periodo').eq('empresa_id',empresaId).lte('inicio',fimExt).gte('fim',diaSeguinte),
+                consultaFerias(diaSeguinte, fimExt),
+              ]);
+              ausExtra = montarMapaAusencias(exigir(resAt), exigir(resFe));
+            }
+            if(!cancelado) setDadosDeslig({chave, indice, feriasProx, pontoExtra, ausExtra, pendAdiant, pendCompras, erro:null, aviso});
+          })().catch(e=>{
+            console.error('desligamentos load error:',e);
+            if(!cancelado) setDadosDeslig({...DESLIG_VAZIO, chave, erro:(e&&e.message)||String(e)});
+          });
+          return ()=>{ cancelado = true; };
+        },[empresaId,mesAno]);
+
         useEffect(()=>{
           if(!empresaId) return;
           // Reset stale data before reloading so switching month/empresa never shows stale values
@@ -11416,11 +11615,6 @@
             });
             setAdiantSupa(mapa);
           }).catch(err=>console.error('adiantamentos load error:',err));
-          _supa.from('colaboradores').select('nome,data_encerramento').eq('empresa_id',empresaId).eq('ativo',false).not('data_encerramento','is',null).then(({data})=>{
-            const m={};
-            (data||[]).forEach(c=>{ if(c.nome) m[normalizarNome(c.nome)]=c.data_encerramento; });
-            setTerminadosMap(m);
-          }).catch(()=>{});
           _supa.from('adiantamentos_fixos').select('colaborador_nome,valor').eq('empresa_id',empresaId).eq('ativo',true).then(({data})=>{
             const mapa = {};
             (data||[]).forEach(f=>{
@@ -11461,13 +11655,7 @@
             const empMap = {};
             rp.forEach(r=>{
               if(!empMap[r.colaborador_nome]) empMap[r.colaborador_nome]={cracha:r.cracha,nome:r.colaborador_nome,dias:{}};
-              empMap[r.colaborador_nome].dias[r.data]={
-                data:r.data,
-                previsto:{e1:r.previsto_e1,s1:r.previsto_s1,e2:r.previsto_e2,s2:r.previsto_s2},
-                real:{b1:r.real_b1,b2:r.real_b2,b3:r.real_b3,b4:r.real_b4},
-                horaExtra:r.hora_extra,
-                statusManual:r.status_manual||null
-              };
+              empMap[r.colaborador_nome].dias[r.data]=diaDoRegistroPonto(r);
             });
             setFolhaData(prev => {
               const merged = {...empMap};
@@ -11484,32 +11672,11 @@
           const _diPer = new Date(ano2, mes2-2, 26); // início do período (26 do mês anterior)
           const _dfPer = new Date(ano2, mes2-1, 25); // fim do período (25 do mês de referência)
           const iniPer = toISO(_diPer), fimPer = toISO(_dfPer);
-          const eachDay = (ini, fim, cb) => {
-            if(!ini || !fim) return;
-            let dd = new Date(ini+'T12:00:00'); const end = new Date(fim+'T12:00:00');
-            while(dd <= end){ cb(toISO(new Date(dd))); dd.setDate(dd.getDate()+1); }
-          };
           Promise.all([
             _supa.from('atestados').select('colaborador_nome,inicio,fim,periodo').eq('empresa_id',empresaId).lte('inicio',fimPer).gte('fim',iniPer),
             _supa.from('ferias').select('nome,gozo_inicio,gozo_fim,status').eq('empresa_id',empresaId).not('status','in','(cancelado,nao_gozado)').lte('gozo_inicio',fimPer).gte('gozo_fim',iniPer),
           ]).then(([atRes,feRes])=>{
-            const mapa = {};
-            const marcar = (nome, iso, st) => {
-              const k = norm(nome); if(!k) return;
-              if(!mapa[k]) mapa[k] = {};
-              const atual = mapa[k][iso];
-              // Atestado tem prioridade sobre férias no mesmo dia (não sobrescreve atestado por férias).
-              if((atual==='atestado'||atual==='atestado_meio') && st==='ferias') return;
-              mapa[k][iso] = st;
-            };
-            (atRes.data||[]).forEach(a=>{
-              const st = (a.periodo && a.periodo!=='dia_todo') ? 'atestado_meio' : 'atestado';
-              eachDay(a.inicio, a.fim, iso => marcar(a.colaborador_nome, iso, st));
-            });
-            (feRes.data||[]).forEach(f=>{
-              eachDay(f.gozo_inicio, f.gozo_fim, iso => marcar(f.nome, iso, 'ferias'));
-            });
-            setAusenciasAuto(mapa);
+            setAusenciasAuto(montarMapaAusencias(atRes.data, feRes.data));
           }).catch(err=>console.error('ausencias (atestados/ferias) load error:',err));
         },[empresaId,mesAno]);
 
@@ -11521,6 +11688,22 @@
         const datasPeriodo = [];
         const d = new Date(dataIni);
         while (d <= dataFim) { datasPeriodo.push(toISO(new Date(d))); d.setDate(d.getDate()+1); }
+
+        const dadosRescisaoAtuais = dadosDeslig.chave===empresaId+'|'+mesAno ? dadosDeslig : DESLIG_VAZIO;
+        const desligPronto = dadosDeslig.chave===empresaId+'|'+mesAno && !dadosDeslig.erro;
+
+        // ---- Caju R$100: dias úteis do mês seguinte ao de referência ----
+        const proxMesData = new Date(ano, mes, 1);
+        const proxMes = proxMesData.getMonth()+1, proxAno = proxMesData.getFullYear();
+        const proxMesLabel = `${String(proxMes).padStart(2,"0")}/${proxAno}`;
+        const diasCalendarioCaju = (jornada) => diasUteisDoMes(proxAno, proxMes, jornada, feriados);
+        const diasInformadosCaju = (jornada) => {
+          const v = cajuDiasAjuste[mesAno]?.[jornada];
+          return v===undefined || v==="" ? null : Number(v);
+        };
+        const setDiasCaju = (jornada, valor) => setCajuDiasAjuste(prev=>({
+          ...prev, [mesAno]:{...(prev[mesAno]||{}), [jornada]: valor.replace(/\D/g,"").slice(0,2)}
+        }));
 
         // ---- Helpers de nome e data ----
         const normalizarNome = (n) => {
@@ -11579,7 +11762,8 @@
           // Garante que feriados nacionais do ano e ano-1 SEMPRE estejam na lista,
           // independente da flag de "anos carregados". Evita situações em que um feriado
           // nacional fica de fora (ex: Terça de Carnaval) e cai como falta indevida.
-          const anosPrecisos = [ano-1, ano];
+          // ano+1: em dezembro o Caju R$100 usa os feriados de janeiro do ano seguinte.
+          const anosPrecisos = [ano-1, ano, ano+1];
           const novosFeriados = {};
           anosPrecisos.forEach(y => Object.assign(novosFeriados, calcularFeriadosBR(y)));
           setFeriados(prev => {
@@ -11678,7 +11862,7 @@
           if (smDb === "folga") return {status:"folga", diaUtilPrevisto: !!temPrevisao};
           // Ausências automáticas dos módulos Atestados/Férias (ausência justificada — nunca é falta).
           // Marcação manual (folha/ponto) acima tem prioridade, permitindo ajuste caso a caso.
-          const auto = ausenciasAuto[nomeKey]?.[iso];
+          const auto = ausenciasAuto[nomeKey]?.[iso] || dadosRescisaoAtuais.ausExtra[nomeKey]?.[iso];
           if (auto === "atestado") return {status:"atestado", diaUtilPrevisto: !!temPrevisao};
           if (auto === "atestado_meio") return {status:"atestado_meio", diaUtilPrevisto: !!temPrevisao};
           if (auto === "ferias") return {status:"ferias", diaUtilPrevisto: !!temPrevisao};
@@ -11688,12 +11872,12 @@
           return {status:"falta", diaUtilPrevisto: true};
         };
 
-        const calcularColab = useCallback((nomeKey, dados, colabInfo)=>{
+        const calcularColab = useCallback((nomeKey, dados, colabInfo, datas = datasPeriodo)=>{
           let diasTrabalhados=0, faltas=0, atestados=0, atestadosMeio=0, ferias=0, folgas=0, abonos=0;
           let horasExtrasMin=0, horasFaltasMin=0;
           let atrasosInjustificados=0;
           let atrasosCaju200=0; // dias com atraso na jornada (entrada OU volta do almoço) ou batida não regularizada — Caju R$200
-          let cajuDias100=0; // dias que rendem o Caju R$100 (R$5/dia — ver regra abaixo)
+          let descontosCaju100=0; // faltas e atestados de dia inteiro no período (abatem do mês seguinte)
           let diasForaExpOuFerias=0; // denominador da proporcionalidade do Caju R$200 (fora da experiência e fora de férias)
           let diasUteisPrevistos = 0, diasEmExperiencia = 0;
           const diasFaltas = [];
@@ -11703,7 +11887,7 @@
           const fimExperiencia = colabInfo?.experiencia90 ? new Date(colabInfo.experiencia90 + "T12:00:00") : null;
           const hv = h => h && h !== "" && h !== "00:00";
 
-          datasPeriodo.forEach(iso=>{
+          datas.forEach(iso=>{
             const diaDados = dados?.dias?.[iso];
             const a = analisarDia(nomeKey, iso, diaDados, colabInfo);
             const dtDia = new Date(iso+"T12:00:00");
@@ -11766,27 +11950,34 @@
             else if (a.status === "ferias") { ferias++; }
             else if (a.status === "folga")  { folgas++; }
 
-            // Caju R$100 (R$5,00 por dia trabalhado) — só desconta falta e atestado de dia
-            // inteiro (mesmo critério do vale-transporte); meio período de atestado ainda ganha;
-            // férias e período de experiência também não pagam.
+            // Caju R$100 — abatem só falta e atestado de dia inteiro (mesmo critério do
+            // vale-transporte); meio período de atestado não abate.
             const dow = dtDia.getDay();
             const jornada = colabInfo?.jornada || "SEG-SAB";
             const foraDaEscala = dow === 0 || (jornada === "SEG-SEX" && dow === 6) || feriados.includes(iso);
-            if (!foraDaEscala && !emExperienciaDia && a.status !== "falta" && a.status !== "atestado" && a.status !== "ferias") {
-              cajuDias100++;
+            if (!foraDaEscala && !emExperienciaDia && (a.status === "falta" || a.status === "atestado")) {
+              descontosCaju100++;
             }
           });
 
-          const dsrRes = calcularDSRPerdidos(datasPeriodo, diasFaltasISO, feriados);
+          const dsrRes = calcularDSRPerdidos(datas, diasFaltasISO, feriados);
           const dsrPerdidos = dsrRes.dsrPerdidos;
           const feriadosNaSemanaPerdidos = dsrRes.feriadosPerdidos;
           diasDSRISO.push(...dsrRes.diasDSRISO);
 
-          // ── Caju R$100 (R$5,00/dia trabalhado) ──
-          // Desconta só falta e atestado de dia inteiro; meio período de atestado, abono e
-          // folga ainda ganham; férias e experiência não pagam (ver contagem de cajuDias100
-          // no loop acima). Não depende de atraso/pontualidade — isso é o Caju R$200.
-          const cajuValor100 = cajuDias100 * CAJU100_VALOR_DIA;
+          // ── Caju R$100 (antecipado: dias úteis do MÊS SEGUINTE) ──
+          // R$5,00 por dia útil do mês seguinte pela jornada, menos férias e experiência nesse
+          // mês, menos faltas e atestados de dia inteiro do período (ver calcularCaju100).
+          const jornadaCaju = colabInfo?.jornada === "SEG-SEX" ? "SEG-SEX" : "SEG-SAB";
+          const caju100 = calcularCaju100({
+            diasMes: diasCalendarioCaju(jornadaCaju),
+            diasInformados: diasInformadosCaju(jornadaCaju),
+            fimExperiencia: colabInfo?.experiencia90 || "",
+            diasFerias: dadosRescisaoAtuais.feriasProx[nomeKey],
+            descontos: descontosCaju100,
+            valorDia: CAJU100_VALOR_DIA,
+          });
+          const cajuValor100 = caju100.valor;
 
           // ── Caju R$200 (assiduidade/pontualidade) ──
           // Qualquer falta injustificada zera o mês inteiro. Sem falta, a contagem de dias
@@ -11796,7 +11987,7 @@
           const caju200Pct = faltas > 0 ? 0 : atrasosCaju200 <= 1 ? 1 : atrasosCaju200 === 2 ? 0.5 : 0;
           const caju200Motivo = faltas > 0 ? `Falta injustificada: ${faltas}`
             : atrasosCaju200 > 0 ? `Atraso na jornada: ${atrasosCaju200}` : "";
-          const caju200Prop = datasPeriodo.length ? diasForaExpOuFerias / datasPeriodo.length : 0;
+          const caju200Prop = datas.length ? diasForaExpOuFerias / datas.length : 0;
           const cajuValor200 = Math.round(CAJU200_VALOR_MENSAL * caju200Pct * caju200Prop * 100) / 100;
 
           // Total combinado — usado no salário bruto e onde a tela ainda mostra um valor só.
@@ -11826,7 +12017,7 @@
             horasFaltas: minToHHMM(horasFaltasMin),
             horasFaltasMin,
             dsrPerdidos, diasUteisPrevistos, diasEmExperiencia,
-            cajuDias: cajuDias100, cajuValor, cajuValor100, cajuValor200, caju200Pct, caju200Motivo, atrasosCaju200,
+            cajuDias: caju100.dias, caju100, cajuValor, cajuValor100, cajuValor200, caju200Pct, caju200Motivo, atrasosCaju200,
             premioAssiduidade, premioAssiduidadeDias, atrasosInjustificados, descontarVT, bancoHoras,
             produtos, adiantamento, adiantAvulso, adiantFixo, adiantAuto, totalDesconto,
             diasFaltas, diasFaltasISO,
@@ -11858,7 +12049,6 @@
               nascimento: c.nascimento || "",
               jornada: c.jornada || "SEG-SAB",
               codigoDominio: codigosDominio[nomeKey] || c.codigoDominio || "",
-              encerramento: terminadosMap[nomeKey]||"",
               fonteCadastro: true, fonteCSV: false, dadosCSV: null
             });
           });
@@ -11875,20 +12065,56 @@
                 transporte: 0, experiencia30:"", experiencia90:"", admissao:"",
                 jornada: "SEG-SAB",
                 codigoDominio: codigosDominio[nomeKey] || "",
-                encerramento: terminadosMap[nomeKey]||"",
                 fonteCadastro:false, fonteCSV:true, dadosCSV: folhaData[nomeCSV]
               });
             }
           });
+          // Quem está em rescisão aparece mesmo sem ponto e já fora do cadastro de ativos.
+          const iniISO = toISO(dataIni), fimMesISO = toISO(new Date(ano, mes, 0));
+          Object.entries(dadosRescisaoAtuais.indice).forEach(([nomeKey, reg])=>{
+            if(mapa.has(nomeKey) || classificarDesligamento(reg, iniISO, fimMesISO)!=='rescisao') return;
+            mapa.set(nomeKey, {
+              nomeKey, nome: reg.nome, funcao: reg.funcao||"", setor: reg.setor||"",
+              salario: reg.salario||0, transporte: reg.transporte||0, periculosidade: !!reg.periculosidade,
+              experiencia90: reg.experiencia_90||"", jornada: reg.jornada||"SEG-SAB",
+              codigoDominio: codigosDominio[nomeKey]||"",
+              fonteCadastro:true, fonteCSV:false, dadosCSV:null
+            });
+          });
           return Array.from(mapa.values()).sort((a,b)=>a.nome.localeCompare(b.nome));
         })();
 
-        const excluirDaFolha = (nomeKey) => setExcluidos(prev=>{ const n=new Set(prev); n.add(nomeKey); return n; });
-        const restaurarExcluidos = () => setExcluidos(new Set());
-        const comEncerramento = colaboradoresUnificados.filter(c=>c.encerramento&&!excluidos.has(c.nomeKey));
-        const resultados = colaboradoresUnificados
-          .filter(c=>!excluidos.has(c.nomeKey))
-          .map(c=>({...c, calc: calcularColab(c.nomeKey, c.dadosCSV, c)}));
+        // ---- Separação: folha mensal × rescisão ----
+        const iniPeriodoISO = toISO(dataIni), fimPeriodoISO = toISO(dataFim);
+        const fimMesRefISO = toISO(new Date(ano, mes, 0));
+        const resultados = [], rescisoes = [], desligadosAntes = [];
+        colaboradoresUnificados.forEach(c=>{
+          const reg = dadosRescisaoAtuais.indice[c.nomeKey];
+          const destino = classificarDesligamento(reg, iniPeriodoISO, fimMesRefISO);
+          if(destino==='desligado_antes'){ desligadosAntes.push(c); return; }
+          if(destino==='mensal'){ resultados.push({...c, calc: calcularColab(c.nomeKey, c.dadosCSV, c)}); return; }
+          const concluida = !!reg.data_encerramento;
+          const saida = reg.data_encerramento || reg.desligamento_previsto || "";
+          const previsaoVencida = !concluida && !!saida && saida < iniPeriodoISO;
+          const fimApuracao = !saida || previsaoVencida ? fimPeriodoISO : saida;
+          const datas = [];
+          const dd = new Date(dataIni);
+          // Limite de 120 dias protege contra data digitada errada (ex.: ano 2062).
+          while(toISO(dd) <= fimApuracao && datas.length < 120){ datas.push(toISO(dd)); dd.setDate(dd.getDate()+1); }
+          const extra = dadosRescisaoAtuais.pontoExtra[c.nomeKey];
+          const dadosPonto = extra ? {...(c.dadosCSV||{nome:c.nome}), dias:{...(c.dadosCSV?.dias||{}), ...extra}} : c.dadosCSV;
+          const somar = (lista) => (lista||[]).reduce((t,x)=>t+(Number(x.valor)||0), 0);
+          rescisoes.push({
+            ...c, dadosCSV: dadosPonto, datas, saida, concluida, previsaoVencida,
+            aviso: reg.desligamento_aviso || "",
+            comprasPendentes: dadosRescisaoAtuais.pendCompras[c.nomeKey]||[],
+            adiantPendentes: dadosRescisaoAtuais.pendAdiant[c.nomeKey]||[],
+            totalCompras: somar(dadosRescisaoAtuais.pendCompras[c.nomeKey]),
+            totalAdiant: somar(dadosRescisaoAtuais.pendAdiant[c.nomeKey]),
+            adiantFixoMensal: adiantFixosSupa[c.nomeKey]?.valor||0,
+            calc: calcularColab(c.nomeKey, dadosPonto, c, datas),
+          });
+        });
 
         const totais = resultados.reduce((acc,r)=>{
           acc.diasTrabalhados += r.calc.diasTrabalhados;
@@ -12003,16 +12229,29 @@
         useEffect(()=>{ carregarHistoricoFolha(); },[empresaId]);
 
         const salvarFolha = async () => {
+          if (!desligPronto) { setSaveStatus({ok:false,msg:"Aguarde a verificação de desligamentos antes de salvar."}); return; }
           if (resultados.length === 0) { setSaveStatus({ok:false,msg:"Nenhum colaborador carregado."}); return; }
           setSaveStatus({ok:null, msg:"⏳ Salvando folha..."});
           try {
+            // Folha salva antes de o desligamento ser marcado ainda guarda a linha da pessoa.
+            const foraDaMensal = new Set([...rescisoes, ...desligadosAntes].map(c=>c.nomeKey));
+            const {data:jaSalvos, error:erroSalvos} = await _supa.from('folha_mensal').select('colaborador_nome').eq('empresa_id',empresaId).eq('periodo',mesAno);
+            if(erroSalvos) throw erroSalvos;
+            const sobrando = (jaSalvos||[]).map(x=>x.colaborador_nome).filter(n=>foraDaMensal.has(normalizarNome(n)));
+            if(sobrando.length && await confirmar(`A folha ${mesAno} já salva ainda inclui quem está em rescisão ou desligado: ${sobrando.join(", ")}. Confirmar remove esses registros da folha salva. Cancelar mantém os registros e continua salvando os demais.`,'Remover da folha salva')){
+              const {error:erroDel} = await _supa.from('folha_mensal').delete().eq('empresa_id',empresaId).eq('periodo',mesAno).in('colaborador_nome',sobrando);
+              if(erroDel) throw erroDel;
+            }
             await salvarFolhaBanco();
-            const idsDescontar = Object.values(adiantSupa).flatMap(a=>a.ids||[]).filter(Boolean);
+            // Dá baixa só em quem está na folha mensal; pendências de quem vai para a rescisão continuam abertas.
+            const naFolha = new Set(resultados.map(r=>r.nomeKey));
+            const idsDaFolha = (mapa) => Object.entries(mapa).filter(([k])=>naFolha.has(k)).flatMap(([,v])=>v.ids||[]).filter(Boolean);
+            const idsDescontar = idsDaFolha(adiantSupa);
             if(idsDescontar.length>0){
               await _supa.from('adiantamentos').update({status:'descontado'}).in('id',idsDescontar);
               setAdiantSupa({});
             }
-            const idsCompras = Object.values(comprasSupa).flatMap(c=>c.ids||[]).filter(Boolean);
+            const idsCompras = idsDaFolha(comprasSupa);
             if(idsCompras.length>0){
               await _supa.from('compras').update({status:'descontado'}).in('id',idsCompras);
               setComprasSupa({});
@@ -12047,6 +12286,37 @@
           URL.revokeObjectURL(url);
         };
 
+        const rotuloFormaDesconto = {folha_mensal:'Folha do mês', '13_salario':'13º Salário', rescisao:'Rescisão', outro:'Outro'};
+        const detalharPendencias = (lista) => lista.map(x=>{
+          const mesRefItem = x.mes_referencia ? String(x.mes_referencia).split('-').reverse().join('/') : 'sem mês';
+          const forma = x.forma_desconto && x.forma_desconto!=='folha_mensal' ? ` (${rotuloFormaDesconto[x.forma_desconto]||x.forma_desconto})` : '';
+          return `${fmtBRL(x.valor)} ${mesRefItem}${forma}`;
+        }).join(' | ');
+
+        const exportarCSVRescisoes = () => {
+          const header = ["Período","Colaborador","Função","Aviso","Saída","Situação","Ponto apurado até","Dias Trab.","Faltas","Dias Faltas","Atestados","Férias","H.Extras","H.Faltas Parcial","DSR Perd.","Feriados Perd.","Desconto DSR R$","Comissão R$","Compras Pendentes R$","Compras (detalhe)","Antecipações Pendentes R$","Antecipações (detalhe)","Antecipação Fixa Mensal R$"];
+          const num = (v) => Number(v||0).toFixed(2).replace(".",",");
+          const dataBR = (iso) => iso ? iso.split("-").reverse().join("/") : "";
+          const rows = rescisoes.map(r=>[
+            periodoLabel, r.nome, r.funcao, dataBR(r.aviso), dataBR(r.saida),
+            r.concluida?"Concluída":"Em processo", dataBR(r.datas[r.datas.length-1]),
+            r.calc.diasTrabalhados, r.calc.faltas, r.calc.diasFaltas.join(" | "), r.calc.atestados, r.calc.ferias,
+            r.calc.horasExtras, r.calc.horasFaltas, r.calc.dsrPerdidos, r.calc.feriadosPerdidos,
+            num((r.calc.dsrPerdidos+r.calc.feriadosPerdidos)*dsrUnitario),
+            num(comissoesMap[r.nomeKey]),
+            num(r.totalCompras), detalharPendencias(r.comprasPendentes),
+            num(r.totalAdiant), detalharPendencias(r.adiantPendentes),
+            num(r.adiantFixoMensal)
+          ]);
+          const csv = [header, ...rows].map(x=>x.join(";")).join("\n");
+          const blob = new Blob(["\uFEFF"+csv], {type:"text/csv;charset=utf-8;"});
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url; a.download = `Rescisoes_${mesAno.replace("/","-")}.csv`;
+          a.click();
+          URL.revokeObjectURL(url);
+        };
+
         const setMarcacao = (nome, iso, valor) => {
           setMarcacoes(prev=>{
             const novo = {...prev};
@@ -12066,7 +12336,8 @@
           setAjustes(prev=>({...prev, [nome]:{...(prev[nome]||{}), [campo]: valor}}));
         };
 
-        const colabInfoAtual = colabSelecionado ? resultados.find(r=>r.nomeKey === colabSelecionado) : null;
+        const rescisaoSelecionada = colabSelecionado ? rescisoes.find(r=>r.nomeKey === colabSelecionado) : null;
+        const colabInfoAtual = colabSelecionado ? (rescisaoSelecionada || resultados.find(r=>r.nomeKey === colabSelecionado)) : null;
 
         return (
           <div>
@@ -12096,9 +12367,9 @@
                         {[
                           {s:"trabalhou",l:"Trabalhado",c:C.green,bg:"#E8F5EE",d:"Dia com registro de ponto (batida) dentro do horário previsto."},
                           {s:"falta",l:"Falta",c:C.danger,bg:"#FEE2E2",d:"Dia previsto sem batida e sem justificativa. Gera perda de DSR na semana."},
-                          {s:"atestado",l:"Atestado",c:C.amber,bg:"#FFF8E7",d:"Afastamento médico justificado (dia todo). Desconta o Caju R$100 (o Caju R$200 não reduz por atestado). Não gera falta nem perde DSR. Desconta 1 dia do prêmio assiduidade."},
+                          {s:"atestado",l:"Atestado",c:C.amber,bg:"#FFF8E7",d:"Afastamento médico justificado (dia todo). Abate 1 dia do Caju R$100 (o Caju R$200 não reduz por atestado). Não gera falta nem perde DSR. Desconta 1 dia do prêmio assiduidade."},
                           {s:"atestado_meio",l:"Atestado ½ Per.",c:"#D97706",bg:"#FEF3C7",d:"Atestado de meio período (manhã ou tarde). Conta como dia trabalhado: não desconta assiduidade, não perde VT e não reduz o CAJU."},
-                          {s:"ferias",l:"Férias",c:"#3b82f6",bg:"#DBEAFE",d:"Período de férias. Não paga nenhum dos dois Caju (nos dois casos, proporcional aos dias fora de férias). Não gera falta."},
+                          {s:"ferias",l:"Férias",c:"#3b82f6",bg:"#DBEAFE",d:"Período de férias. Não gera falta. O Caju R$200 sai proporcional aos dias fora de férias no período; o Caju R$100 não paga os dias de férias do mês seguinte."},
                           {s:"folga",l:"Folga",c:"#8b5cf6",bg:"#EDE9FE",d:"Folga compensatória ou escala. Não conta como falta nem como dia trabalhado."},
                           {s:"feriado",l:"Feriado",c:"#D4972A",bg:"#FFF8E7",d:"Feriado nacional, estadual ou municipal marcado. Não conta como falta. Se houver falta na mesma semana, o feriado também é perdido."},
                         ].map((it,i)=>(
@@ -12144,12 +12415,13 @@
                     </div>
 
                     <div style={{marginBottom:20}}>
-                      <div style={{fontWeight:800,color:C.pri,fontSize:13,marginBottom:10,textTransform:"uppercase",letterSpacing:"0.05em"}}>🍱 Caju R$100 — por dia trabalhado</div>
+                      <div style={{fontWeight:800,color:C.pri,fontSize:13,marginBottom:10,textTransform:"uppercase",letterSpacing:"0.05em"}}>🍱 Caju R$100 — dias úteis do mês seguinte</div>
                       <div style={{background:C.rowAlt,border:`1px solid ${C.border}`,borderRadius:8,padding:"12px 14px",fontSize:13,lineHeight:1.8}}>
                         <ul style={{paddingLeft:18,lineHeight:2.1}}>
-                          <li>Valor: <strong>R$ 5,00 por dia</strong> trabalhado (mesmo dia todo com atestado de meio período, abono ou folga).</li>
-                          <li><strong>Descontado</strong> (não gera crédito) só em: <strong>falta</strong> e <strong>atestado de dia inteiro</strong> — o mesmo critério usado para descontar o vale-transporte.</li>
-                          <li><strong>Não é pago em dias de férias</strong>, nem durante o <strong>período de experiência</strong> (até a data de Experiência 90 dias).</li>
+                          <li>Valor: <strong>R$ 5,00 por dia útil do mês seguinte</strong> ao de referência. Ex.: a folha de novembro paga o Caju R$100 de dezembro.</li>
+                          <li>Os dias úteis seguem a <strong>jornada do colaborador</strong> (Seg → Sex ou Seg → Sáb), sem domingos e feriados. A quantidade pode ser ajustada no quadro <strong>Caju R$100</strong> desta tela.</li>
+                          <li><strong>Abatem 1 dia cada:</strong> falta e atestado de dia inteiro do período de referência (26 a 25).</li>
+                          <li><strong>Não são pagos</strong> os dias de férias e de experiência (até a data de Experiência 90 dias) que caírem no mês seguinte.</li>
                         </ul>
                       </div>
                     </div>
@@ -12222,6 +12494,18 @@
                       <div style={{fontWeight:800,color:C.pri,fontSize:13,marginBottom:10,textTransform:"uppercase",letterSpacing:"0.05em"}}>🚌 Desconto Vale Transporte</div>
                       <div style={{background:C.rowAlt,border:`1px solid ${C.border}`,borderRadius:8,padding:"12px 14px",fontSize:13,lineHeight:1.8}}>
                         Ativado automaticamente se o colaborador possuir valor de transporte cadastrado. Ajustável manualmente.
+                      </div>
+                    </div>
+
+                    <div style={{marginBottom:20}}>
+                      <div style={{fontWeight:800,color:C.pri,fontSize:13,marginBottom:10,textTransform:"uppercase",letterSpacing:"0.05em"}}>🧾 Colaboradores em desligamento</div>
+                      <div style={{background:C.rowAlt,border:`1px solid ${C.border}`,borderRadius:8,padding:"12px 14px",fontSize:13,lineHeight:1.8}}>
+                        <ul style={{paddingLeft:18,lineHeight:2.1}}>
+                          <li>Marque <strong>Em processo de desligamento</strong> no cadastro, com a data do aviso e a data prevista de saída.</li>
+                          <li>A partir do mês do aviso (ou do mês da Data de Encerramento) a pessoa sai da folha mensal, do Salvar, do CSV e do arquivo Domínio, e aparece na aba <strong>Rescisões</strong>.</li>
+                          <li>A aba apura o ponto do dia 26 até a saída e reúne <strong>todas</strong> as compras e antecipações pendentes. As verbas rescisórias não são calculadas aqui.</li>
+                          <li>O Salvar da folha não dá baixa nas pendências dessas pessoas.</li>
+                        </ul>
                       </div>
                     </div>
 
@@ -12333,21 +12617,57 @@
               {feriados.length===0&&<div style={{fontSize:12,color:C.muted,marginTop:10}}>Nenhum feriado marcado no período.</div>}
             </div>
 
-            {resultados.length > 0 && (
+            <div style={s.card}>
+              <div style={s.cardTitle}>🍱 Caju R$100 — dias úteis de {proxMesLabel}</div>
+              <div style={s.infoBox}>Pago pelos dias úteis do mês seguinte. A quantidade vem do calendário; preencha o campo só se precisar corrigir. Faltas e atestados de dia inteiro deste período são abatidos, e férias ou experiência no mês seguinte não são pagas.</div>
+              <div style={{display:"flex",gap:24,flexWrap:"wrap"}}>
+                {[{k:"SEG-SEX",l:"Seg → Sex"},{k:"SEG-SAB",l:"Seg → Sáb"}].map(j=>{
+                  const calendario = diasCalendarioCaju(j.k).length;
+                  const informado = diasInformadosCaju(j.k);
+                  return (
+                    <div key={j.k}>
+                      <label style={s.label}>{j.l}</label>
+                      <div style={{display:"flex",gap:8,alignItems:"center"}}>
+                        <input aria-label={"Dias do Caju R$100 "+j.l} inputMode="numeric" style={{...s.input,width:80,textAlign:"center",fontWeight:700}}
+                          value={cajuDiasAjuste[mesAno]?.[j.k]||""} placeholder={String(calendario)}
+                          onChange={e=>setDiasCaju(j.k,e.target.value)}/>
+                        <span style={{fontSize:12,color:informado===null?C.muted:C.amber,fontWeight:informado===null?400:700}}>
+                          {informado===null?`calendário: ${calendario} dias = ${fmtBRL(calendario*CAJU100_VALOR_DIA)}`:`ajustado: ${informado} dias = ${fmtBRL(informado*CAJU100_VALOR_DIA)} (calendário: ${calendario})`}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+              <div style={{fontSize:11,color:C.muted,marginTop:10}}>
+                Feriados considerados em {proxMesLabel}: {(()=>{
+                  const prefixo = `${proxAno}-${String(proxMes).padStart(2,"0")}-`;
+                  const nomes = calcularFeriadosBR(proxAno);
+                  const doMes = feriados.filter(iso=>iso.startsWith(prefixo));
+                  return doMes.length ? doMes.map(iso=>`${iso.slice(8)}/${iso.slice(5,7)} (${nomes[iso]||"marcado manualmente"})`).join(", ") : "nenhum";
+                })()}. O ajuste fica salvo neste navegador.
+              </div>
+            </div>
+
+            {dadosRescisaoAtuais.erro&&<div style={{...s.warnBox,marginBottom:14}}>⚠️ Não foi possível verificar os desligamentos ({dadosRescisaoAtuais.erro}). Salvar e exportar estão bloqueados. Recarregue a página para tentar de novo.</div>}
+            {dadosRescisaoAtuais.aviso&&<div style={{...s.warnBox,marginBottom:14}}>⚠️ {dadosRescisaoAtuais.aviso}</div>}
+
+            {(resultados.length > 0 || rescisoes.length > 0) && (
               <div style={s.card}>
                 <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:14,flexWrap:"wrap",gap:10}}>
                   <div style={s.cardTitle}>📊 Fechamento — {periodoLabel}</div>
                   <div style={{display:"flex",gap:10,flexWrap:"wrap"}}>
-                    <button style={s.btnAcc} onClick={salvarFolha}>💾 Salvar</button>
-                    <button style={s.btn} onClick={exportarCSVFolha}>⬇️ Baixar CSV</button>
-                    <button style={s.btn} onClick={()=>setShowDominio(true)} title="Arquivo texto de lançamentos no leiaute da Domínio Sistemas (Folha)">📄 Exportar Domínio (.txt)</button>
+                    <button style={{...s.btnAcc,opacity:desligPronto?1:0.5}} disabled={!desligPronto} onClick={salvarFolha}>💾 Salvar</button>
+                    <button style={{...s.btn,opacity:desligPronto?1:0.5}} disabled={!desligPronto} onClick={exportarCSVFolha}>⬇️ Baixar CSV</button>
+                    <button style={{...s.btn,opacity:desligPronto?1:0.5}} disabled={!desligPronto} onClick={()=>setShowDominio(true)} title="Arquivo texto de lançamentos no leiaute da Domínio Sistemas (Folha)">📄 Exportar Domínio (.txt)</button>
                   </div>
                 </div>
 
                 {/* Abas */}
                 <div style={{display:"flex",gap:0,borderBottom:`2px solid ${C.border}`,marginBottom:16}}>
                   {[{k:"contabilidade",l:"📤 Contabilidade"},
-                    {k:"interno",l:"🔍 Detalhamento Interno"}].map(t=>(
+                    {k:"interno",l:"🔍 Detalhamento Interno"},
+                    {k:"rescisoes",l:`🧾 Rescisões (${rescisoes.length})`}].map(t=>(
                     <button key={t.k} onClick={()=>setFolhaTab(t.k)} style={{
                       background:"none",border:"none",borderBottom:folhaTab===t.k?`2px solid ${C.acc}`:"2px solid transparent",
                       marginBottom:-2,padding:"8px 18px",cursor:"pointer",fontWeight:folhaTab===t.k?700:400,
@@ -12357,23 +12677,82 @@
                 </div>
 
                 {saveStatus&&<div style={{...(saveStatus.ok===true?s.successBox:saveStatus.ok===false?s.warnBox:s.infoBox),marginTop:0,marginBottom:14}}>{saveStatus.msg}</div>}
-                {(comEncerramento.length>0||excluidos.size>0)&&(
-                  <div style={{...s.warnBox,marginBottom:14,display:'flex',flexWrap:'wrap',alignItems:'center',gap:12}}>
-                    {comEncerramento.length>0&&(
-                      <span>⚠️ <strong>{comEncerramento.length}</strong> colaborador(es) com rescisão nesta folha.{' '}
-                        <button onClick={()=>{const n=new Set(excluidos);comEncerramento.forEach(c=>n.add(c.nomeKey));setExcluidos(n);}}
-                          style={{background:'none',border:'1px solid var(--c-warn-text)',color:'var(--c-warn-text)',borderRadius:5,padding:'2px 9px',cursor:'pointer',fontSize:11,fontWeight:700,marginLeft:4}}>
-                          Remover todos os rescindidos
-                        </button>
-                      </span>
-                    )}
-                    {excluidos.size>0&&(
-                      <span style={{marginLeft:comEncerramento.length>0?8:0}}>
-                        {excluidos.size} removido(s) da folha.{' '}
-                        <button onClick={restaurarExcluidos} style={{background:'none',border:'none',cursor:'pointer',color:'var(--c-warn-text)',fontWeight:700,fontSize:11,textDecoration:'underline',padding:0}}>
-                          Restaurar
-                        </button>
-                      </span>
+                {!desligPronto&&!dadosRescisaoAtuais.erro&&<div style={{...s.infoBox,marginTop:0,marginBottom:14}}>⏳ Verificando desligamentos...</div>}
+                {rescisoes.length>0&&folhaTab!=="rescisoes"&&(
+                  <div style={{...s.warnBox,marginTop:0,marginBottom:14}}>
+                    ⚠️ <strong>{rescisoes.length}</strong> colaborador(es) em desligamento fora da folha mensal: <strong>{rescisoes.map(r=>r.nome).join(", ")}</strong>.{' '}
+                    <button onClick={()=>setFolhaTab("rescisoes")} style={{background:'none',border:'1px solid var(--c-warn-text)',color:'var(--c-warn-text)',borderRadius:5,padding:'2px 9px',cursor:'pointer',fontSize:11,fontWeight:700,marginLeft:4}}>
+                      Ver Rescisões
+                    </button>
+                  </div>
+                )}
+
+                {/* ===== ABA RESCISÕES ===== */}
+                {folhaTab==="rescisoes"&&(
+                  <div>
+                    <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",flexWrap:"wrap",gap:10,marginBottom:10}}>
+                      <div style={{fontSize:12,color:C.muted,flex:1,minWidth:240}}>Informações para o fechamento da rescisão. O ponto é apurado do dia 26 até a data de saída. Compras e antecipações incluem <strong>todas</strong> as pendentes, de qualquer mês, e não recebem baixa pelo Salvar da folha. Dê a baixa em Compras e Antecipações depois de acertar a rescisão.</div>
+                      {rescisoes.length>0&&<button style={{...s.btn,opacity:desligPronto?1:0.5}} disabled={!desligPronto} onClick={exportarCSVRescisoes}>⬇️ CSV Rescisões</button>}
+                    </div>
+                    {rescisoes.length===0?(
+                      <div style={{textAlign:"center",padding:"28px 16px",color:C.muted,fontSize:13}}>Nenhum colaborador em desligamento neste fechamento.</div>
+                    ):(
+                      <div style={{overflowX:"auto"}}>
+                        <table style={{...s.table,fontSize:12}}>
+                          <thead>
+                            <tr style={{background:"var(--c-subtle)"}}>
+                              <th style={{...s.th,minWidth:160}}>Funcionário</th>
+                              <th style={{...s.th,minWidth:130}}>Saída</th>
+                              <th style={s.thC}>Dias Trab.</th>
+                              <th style={{...s.th,minWidth:120}}>Faltas (Datas)</th>
+                              <th style={s.thC}>H. Extras</th>
+                              <th style={s.thC}>H. Faltas</th>
+                              <th style={s.thC}>Desconto DSR</th>
+                              <th style={s.thC}>Comissão</th>
+                              <th style={s.thC}>Compras pend.</th>
+                              <th style={s.thC}>Antecip. pend.</th>
+                              <th style={s.thC}></th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {rescisoes.map((r,i)=>{
+                              const totalDSR = (r.calc.dsrPerdidos + r.calc.feriadosPerdidos) * dsrUnitario;
+                              return (
+                                <tr key={r.nomeKey} style={{...s.row(i)}}>
+                                  <td style={{...s.td,fontWeight:700}}>
+                                    {r.nome}
+                                    {r.funcao&&<div style={{fontSize:10,color:C.muted,fontWeight:400}}>{r.funcao}</div>}
+                                  </td>
+                                  <td style={{...s.td,fontSize:11}}>
+                                    <strong>{r.saida?fmtDate(r.saida):"sem data"}</strong>
+                                    <div style={{fontSize:10,fontWeight:700,color:r.concluida?C.danger:C.amber}}>{r.concluida?"concluída":"em processo"}</div>
+                                    {r.aviso&&<div style={{fontSize:10,color:C.muted}}>aviso {fmtDate(r.aviso)}</div>}
+                                    {r.previsaoVencida&&<div style={{fontSize:10,color:C.danger}}>data prevista vencida: revise o cadastro</div>}
+                                  </td>
+                                  <td style={{...s.tdC,fontWeight:700}}>{r.calc.diasTrabalhados}</td>
+                                  <td style={{...s.td,fontSize:11}}>{r.calc.diasFaltas.length>0?r.calc.diasFaltas.join(" · "):<span style={{color:C.muted}}>—</span>}</td>
+                                  <td style={{...s.tdC,fontWeight:600,color:r.calc.horasExtrasMin>0?C.green:C.muted}}>{r.calc.horasExtras}</td>
+                                  <td style={{...s.tdC,color:r.calc.horasFaltasMin>0?C.amber:C.muted}}>{r.calc.horasFaltasMin>0?r.calc.horasFaltas:"—"}</td>
+                                  <td style={{...s.tdC,color:totalDSR>0?C.danger:C.muted}}>{totalDSR>0?fmtBRL(totalDSR):"—"}</td>
+                                  <td style={{...s.tdC,color:comissoesMap[r.nomeKey]>0?C.acc:C.muted}}>{comissoesMap[r.nomeKey]>0?fmtBRL(comissoesMap[r.nomeKey]):"—"}</td>
+                                  <td style={{...s.tdC,fontWeight:700,color:r.totalCompras>0?C.danger:C.muted}} title={detalharPendencias(r.comprasPendentes)}>
+                                    {r.totalCompras>0?fmtBRL(r.totalCompras):"—"}
+                                  </td>
+                                  <td style={{...s.tdC,fontWeight:700,color:r.totalAdiant>0?C.danger:C.muted}} title={detalharPendencias(r.adiantPendentes)}>
+                                    {r.totalAdiant>0?fmtBRL(r.totalAdiant):"—"}
+                                    {r.adiantFixoMensal>0&&<div style={{fontSize:9,color:"#7C3AED",marginTop:1}}>📌 fixo {fmtBRL(r.adiantFixoMensal)}/mês: conferir</div>}
+                                  </td>
+                                  <td style={s.tdC}>
+                                    <button onClick={()=>setColabSelecionado(r.nomeKey)} style={{background:"transparent",border:`1px solid ${C.border}`,borderRadius:5,padding:"3px 8px",cursor:"pointer",fontSize:11,color:C.pri,fontWeight:700,whiteSpace:"nowrap"}}>
+                                      Ponto →
+                                    </button>
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
                     )}
                   </div>
                 )}
@@ -12406,15 +12785,6 @@
                               <td style={{...s.td,fontWeight:700}}>
                                 {r.nome}
                                 {r.funcao&&<div style={{fontSize:10,color:C.muted,fontWeight:400}}>{r.funcao}</div>}
-                                {r.encerramento&&(
-                                  <div style={{marginTop:3,display:'flex',alignItems:'center',gap:6,flexWrap:'wrap'}}>
-                                    <span style={{fontSize:9,color:C.danger,fontWeight:700}}>🔴 Rescisão {fmtDate(r.encerramento)}</span>
-                                    <button onClick={e=>{e.stopPropagation();excluirDaFolha(r.nomeKey);}}
-                                      style={{fontSize:10,background:'none',border:'1px solid '+C.danger,color:C.danger,borderRadius:4,padding:'1px 7px',cursor:'pointer',fontWeight:700,lineHeight:1.4}}>
-                                      ✕ Remover
-                                    </button>
-                                  </div>
-                                )}
                               </td>
                               <td style={{...s.tdC,fontWeight:600,color:r.calc.horasExtrasMin>0?C.green:C.muted}}>{r.calc.horasExtras}</td>
                               <td style={{...s.tdC,fontWeight:600,color:r.calc.produtos>0?C.danger:C.muted}}>{r.calc.produtos>0?fmtBRL(r.calc.produtos):"—"}</td>
@@ -12430,7 +12800,7 @@
                                 )}
                               </td>
                               <td style={{...s.tdC,color:r.calc.horasFaltasMin>0?C.amber:C.muted,fontWeight:600}}>{r.calc.horasFaltasMin>0?r.calc.horasFaltas:"—"}</td>
-                              <td style={{...s.tdC,color:r.calc.cajuValor>0?C.green:C.danger,fontWeight:600}} title={`Caju 100: ${fmtBRL(r.calc.cajuValor100)} · Caju 200: ${fmtBRL(r.calc.cajuValor200)}${r.calc.caju200Motivo?" — "+r.calc.caju200Motivo:" — integral"}`}>
+                              <td style={{...s.tdC,color:r.calc.cajuValor>0?C.green:C.danger,fontWeight:600}} title={`Caju 100 (${r.calc.cajuDias} dias de ${proxMesLabel}): ${fmtBRL(r.calc.cajuValor100)} · Caju 200: ${fmtBRL(r.calc.cajuValor200)}${r.calc.caju200Motivo?" — "+r.calc.caju200Motivo:" — integral"}`}>
                                 {r.calc.cajuValor>0?fmtBRL(r.calc.cajuValor):"Perde"}
                                 {r.calc.caju200Pct<1&&<div style={{fontSize:9,color:C.danger,fontWeight:700}}>Caju200: {Math.round(r.calc.caju200Pct*100)}%</div>}
                               </td>
@@ -12515,7 +12885,7 @@
                             <td style={{...s.tdC,color:r.calc.dsrPerdidos>0?C.danger:C.muted}}>
                               {r.calc.dsrPerdidos}{r.calc.feriadosPerdidos>0&&`+${r.calc.feriadosPerdidos}f`}
                             </td>
-                            <td style={{...s.tdC,color:r.calc.cajuValor>0?C.green:C.danger,fontWeight:600,fontSize:11}} title={`Caju 100: ${fmtBRL(r.calc.cajuValor100)} · Caju 200: ${fmtBRL(r.calc.cajuValor200)}${r.calc.caju200Motivo?" — "+r.calc.caju200Motivo:" — integral"}`}>
+                            <td style={{...s.tdC,color:r.calc.cajuValor>0?C.green:C.danger,fontWeight:600,fontSize:11}} title={`Caju 100 (${r.calc.cajuDias} dias de ${proxMesLabel}): ${fmtBRL(r.calc.cajuValor100)} · Caju 200: ${fmtBRL(r.calc.cajuValor200)}${r.calc.caju200Motivo?" — "+r.calc.caju200Motivo:" — integral"}`}>
                               {fmtBRL(r.calc.cajuValor)}
                               {r.calc.caju200Pct<1&&<div style={{fontSize:9,color:C.danger,fontWeight:700}}>Caju200: {r.calc.caju200Pct>0?"50%":"perde"}</div>}
                               {r.calc.emExperiencia && <div style={{fontSize:9,color:"#8b5cf6",fontWeight:700}}>(exp.)</div>}
@@ -12558,13 +12928,6 @@
                                 <button style={{background:"transparent",border:`1px solid ${C.border}`,borderRadius:5,padding:"3px 8px",cursor:"pointer",fontSize:11,color:C.pri,fontWeight:700}}>
                                   Detalhes →
                                 </button>
-                                {r.encerramento&&(
-                                  <button onClick={e=>{e.stopPropagation();excluirDaFolha(r.nomeKey);}}
-                                    title={"Remover da folha — rescisão "+fmtDate(r.encerramento)}
-                                    style={{background:'none',border:'1px solid '+C.danger,color:C.danger,borderRadius:5,padding:'3px 7px',cursor:'pointer',fontSize:11,fontWeight:700,lineHeight:1.2}}>
-                                    ✕
-                                  </button>
-                                )}
                               </div>
                             </td>
                           </tr>
@@ -12577,7 +12940,7 @@
               </div>
             )}
 
-            {resultados.length === 0 && (
+            {resultados.length === 0 && rescisoes.length === 0 && (
               <div style={{...s.card,textAlign:"center",padding:"40px 20px",color:C.muted}}>
                 <div style={{fontSize:40,marginBottom:10}}>📋</div>
                 <div style={{fontSize:14,fontWeight:700,color:C.pri,marginBottom:4}}>Folha ainda vazia</div>
@@ -12588,7 +12951,9 @@
             {colabSelecionado && colabInfoAtual && (
               <PainelColaborador
                 colab={colabInfoAtual}
-                datasPeriodo={datasPeriodo}
+                datasPeriodo={rescisaoSelecionada?rescisaoSelecionada.datas:datasPeriodo}
+                emRescisao={!!rescisaoSelecionada}
+                proxMesLabel={proxMesLabel}
                 marcacoes={marcacoes[colabSelecionado]||{}}
                 feriados={feriados}
                 ajustes={ajustes[colabSelecionado]||{}}
@@ -12664,7 +13029,7 @@
         );
       }
 
-      function PainelColaborador({colab, datasPeriodo, marcacoes, feriados, ajustes, onMarcar, onAjustar, onClose, analisarDia}) {
+      function PainelColaborador({colab, datasPeriodo, marcacoes, feriados, ajustes, onMarcar, onAjustar, onClose, analisarDia, emRescisao, proxMesLabel}) {
         const STATUS_LABELS = {
           trabalhou:{l:"Trab.",c:C.green,bg:"#E8F5EE"},
           falta:{l:"Falta",c:C.danger,bg:"#FEE2E2"},
@@ -12705,8 +13070,10 @@
                     {l:"Férias",v:colab.calc.ferias,c:"#3b82f6"},
                     {l:"H.Extras",v:colab.calc.horasExtras,c:C.green},
                     {l:"DSR",v:`${colab.calc.dsrPerdidos}${colab.calc.feriadosPerdidos>0?`+${colab.calc.feriadosPerdidos}f`:""}`,c:C.danger},
-                    {l:"Caju 100",v:fmtBRL(colab.calc.cajuValor100),c:C.green},
-                    {l:"Caju 200",v:fmtBRL(colab.calc.cajuValor200),c:colab.calc.caju200Pct<1?C.danger:C.green}
+                    ...(emRescisao?[]:[
+                      {l:"Caju 100",v:fmtBRL(colab.calc.cajuValor100),c:C.green},
+                      {l:"Caju 200",v:fmtBRL(colab.calc.cajuValor200),c:colab.calc.caju200Pct<1?C.danger:C.green}
+                    ])
                   ].map((it,i)=>(
                     <div key={i} style={{background:"#fff",borderRadius:7,padding:"7px 9px",border:`1px solid ${C.border}`}}>
                       <div style={{fontSize:9,color:C.muted,textTransform:"uppercase",letterSpacing:"0.04em"}}>{it.l}</div>
@@ -12714,10 +13081,10 @@
                     </div>
                   ))}
                 </div>
-                <div style={{marginTop:10,background:"#fff",borderRadius:7,padding:"8px 10px",border:`1px solid ${C.border}`,fontSize:11}}>
-                  <div style={{fontWeight:800,color:C.pri,marginBottom:4}}>🍱 Caju — detalhamento do período</div>
+                {!emRescisao&&<div style={{marginTop:10,background:"#fff",borderRadius:7,padding:"8px 10px",border:`1px solid ${C.border}`,fontSize:11}}>
+                  <div style={{fontWeight:800,color:C.pri,marginBottom:4}}>🍱 Caju — detalhamento</div>
                   <div style={{display:"flex",justifyContent:"space-between"}}>
-                    <span>Caju R$100 ({colab.calc.cajuDias} dia{colab.calc.cajuDias!==1?"s":""} × R$5)</span>
+                    <span>Caju R$100 de {proxMesLabel}: {colab.calc.cajuDias} dia{colab.calc.cajuDias!==1?"s":""} × R$5 ({colab.calc.caju100.diasBase} úteis{colab.calc.caju100.naoPagos>0?` − ${colab.calc.caju100.naoPagos} férias/exp.`:""}{colab.calc.caju100.descontos>0?` − ${colab.calc.caju100.descontos} falta/atest.`:""})</span>
                     <strong>{fmtBRL(colab.calc.cajuValor100)}</strong>
                   </div>
                   <div style={{display:"flex",justifyContent:"space-between",color:colab.calc.caju200Pct<1?C.danger:C.text}}>
@@ -12725,11 +13092,11 @@
                     <strong>{fmtBRL(colab.calc.cajuValor200)}</strong>
                   </div>
                   <div style={{color:C.muted,marginTop:4}}>
-                    Caju 100: só desconta falta e atestado de dia inteiro; não paga em férias.
+                    Caju 100: dias úteis do mês seguinte; faltas e atestados de dia inteiro deste período abatem; férias e experiência do mês seguinte não são pagas.
                     Caju 200: qualquer falta zera o mês; atraso na jornada reduz (até 1 = integral, 2 = 50%, 3+ = perde); atestado não reduz.
-                    {colab.calc.emExperiencia?" Ambos saem proporcionais aos dias fora da experiência.":""}
+                    {colab.calc.emExperiencia?" O Caju 200 sai proporcional aos dias fora da experiência.":""}
                   </div>
-                </div>
+                </div>}
               </div>
 
               <div style={{padding:"16px 22px"}}>
