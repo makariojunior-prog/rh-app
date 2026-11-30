@@ -146,6 +146,140 @@
       }
       return _jsPDFPromise;
     }
+
+    // ===== CARTAZ:INICIO =====
+    // QR Code + cartaz A4 da Ouvidoria (tela 📢 Ouvidoria › aba QR Code / Cartaz). Bloco puro (sem React,
+    // DOM ou Supabase): scripts/cartaz.mjs o recorta e testa exatamente este código.
+    var OUV_URL_PADRAO = 'https://ouvidoria.cantinaemcasa.com/';
+    var _qrPromise = null;
+    function carregarQRCode() {
+      if (window.qrcode) return Promise.resolve(window.qrcode);
+      if (!_qrPromise) {
+        _qrPromise = new Promise(function (resolve, reject) {
+          var s = document.createElement('script');
+          s.src = 'https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js';
+          s.onload = function () { resolve(window.qrcode); };
+          s.onerror = function () { _qrPromise = null; reject(new Error('Falha ao carregar o gerador de QR Code.')); };
+          document.head.appendChild(s);
+        });
+      }
+      return _qrPromise;
+    }
+    // Matriz de módulos (true = escuro). Correção de erro "Q": aguenta sujeira/dobra do papel impresso.
+    function ouvidoriaQrMatriz(qrFactory, url) {
+      var qr = qrFactory(0, 'Q');
+      qr.addData(String(url), 'Byte');
+      qr.make();
+      var n = qr.getModuleCount(), m = [];
+      for (var r = 0; r < n; r++) {
+        var linha = [];
+        for (var c = 0; c < n; c++) linha.push(!!qr.isDark(r, c));
+        m.push(linha);
+      }
+      return m;
+    }
+    // Desenha só os módulos escuros, em quadrados de `mod` px (inteiro) a partir de (x, y).
+    function desenharQr(ctx, matriz, x, y, mod, cor) {
+      ctx.fillStyle = cor || '#000000';
+      for (var r = 0; r < matriz.length; r++)
+        for (var c = 0; c < matriz[r].length; c++)
+          if (matriz[r][c]) ctx.fillRect(x + c * mod, y + r * mod, mod, mod);
+    }
+    // PNG do QR sozinho: fundo branco + zona de silêncio de 4 módulos (exigida para a leitura).
+    function desenharQrAvulso(ctx, matriz, ladoPx) {
+      var quiet = 4, n = matriz.length;
+      var mod = Math.max(1, Math.floor(ladoPx / (n + quiet * 2)));
+      var total = mod * (n + quiet * 2);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, total, total);
+      desenharQr(ctx, matriz, quiet * mod, quiet * mod, mod, '#000000');
+      return total;
+    }
+    // PDF vetorial do QR sozinho (nítido em qualquer tamanho): `jspdf` é o window.jspdf do jsPDF.
+    function ouvidoriaQrPdf(jspdf, matriz, ladoMm) {
+      var quiet = 4, n = matriz.length;
+      var mod = ladoMm / (n + quiet * 2);
+      var doc = new jspdf.jsPDF({ unit: 'mm', format: [ladoMm, ladoMm] });
+      doc.setFillColor(0, 0, 0);
+      for (var r = 0; r < n; r++)
+        for (var c = 0; c < n; c++)
+          if (matriz[r][c]) doc.rect((c + quiet) * mod, (r + quiet) * mod, mod + 0.02, mod + 0.02, 'F');
+      return doc;
+    }
+    function _ouvFonte(px, bold) { return (bold ? '700 ' : '400 ') + Math.round(px) + 'px "Segoe UI", Arial, sans-serif'; }
+    // Escreve texto centralizado; reduz a fonte até caber em maxW (uma linha).
+    function _ouvLinha(ctx, txt, cx, y, maxW, px, bold, cor) {
+      ctx.fillStyle = cor;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'alphabetic';
+      var p = px;
+      ctx.font = _ouvFonte(p, bold);
+      while (p > 8 && ctx.measureText(txt).width > maxW) { p -= 1; ctx.font = _ouvFonte(p, bold); }
+      ctx.fillText(txt, cx, y);
+    }
+    // Texto centralizado com quebra de linha; devolve o y da última linha.
+    function _ouvParagrafo(ctx, txt, cx, y, maxW, px, entre, bold, cor) {
+      ctx.fillStyle = cor;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'alphabetic';
+      ctx.font = _ouvFonte(px, bold);
+      var palavras = String(txt).split(' '), linha = '', yy = y;
+      for (var i = 0; i < palavras.length; i++) {
+        var teste = linha ? linha + ' ' + palavras[i] : palavras[i];
+        if (linha && ctx.measureText(teste).width > maxW) { ctx.fillText(linha, cx, yy); yy += entre; linha = palavras[i]; }
+        else linha = teste;
+      }
+      if (linha) { ctx.fillText(linha, cx, yy); }
+      return yy;
+    }
+    function _ouvRetanguloRedondo(ctx, x, y, w, h, r) {
+      ctx.beginPath();
+      ctx.moveTo(x + r, y);
+      ctx.arcTo(x + w, y, x + w, y + h, r);
+      ctx.arcTo(x + w, y + h, x, y + h, r);
+      ctx.arcTo(x, y + h, x, y, r);
+      ctx.arcTo(x, y, x + w, y, r);
+      ctx.closePath();
+    }
+    function ouvidoriaUrlCurta(url) { return String(url).replace(/^https?:\/\//, '').replace(/\/+$/, ''); }
+    // Cartaz A4 (retrato) em W x H px (2480 x 3508 = 300 dpi). Todas as medidas em mm, convertidas por u.
+    function desenharCartazOuvidoria(ctx, W, H, matriz, o) {
+      o = o || {};
+      var u = W / 210, cx = W / 2;
+      var VERDE = '#1B3A2B', DOURADO = '#C8A843', CREME = '#F4F1EA', VERDE2 = '#2E7D52', CINZA = '#4A5A52';
+      ctx.fillStyle = CREME; ctx.fillRect(0, 0, W, H);
+      // topo
+      ctx.fillStyle = VERDE; ctx.fillRect(0, 0, W, 46 * u);
+      ctx.fillStyle = DOURADO; ctx.fillRect(0, 46 * u, W, 2.2 * u);
+      _ouvLinha(ctx, 'CANAL DE OUVIDORIA', cx, 26 * u, 180 * u, 14 * u, true, '#FFFFFF');
+      _ouvLinha(ctx, o.empresa || 'Lumar Alimentos \u00B7 Cantina em Casa', cx, 38 * u, 180 * u, 6.5 * u, false, '#E7D9A3');
+      // chamada
+      _ouvLinha(ctx, 'Sua voz importa.', cx, 68 * u, 180 * u, 15 * u, true, VERDE);
+      _ouvLinha(ctx, 'Fale sem se identificar.', cx, 82 * u, 180 * u, 10.5 * u, true, VERDE2);
+      _ouvParagrafo(ctx, 'Den\u00FAncias, sugest\u00F5es, reclama\u00E7\u00F5es e elogios chegam direto ao RH, com sigilo.', cx, 95 * u, 150 * u, 6 * u, 7.5 * u, false, CINZA);
+      // cartão do QR
+      var cartao = 100 * u, cxq = cx - cartao / 2, cyq = 112 * u;
+      ctx.fillStyle = '#FFFFFF'; _ouvRetanguloRedondo(ctx, cxq, cyq, cartao, cartao, 5 * u); ctx.fill();
+      ctx.strokeStyle = DOURADO; ctx.lineWidth = 1.4 * u; _ouvRetanguloRedondo(ctx, cxq, cyq, cartao, cartao, 5 * u); ctx.stroke();
+      var n = matriz.length, area = cartao - 14 * u;
+      var mod = Math.max(1, Math.floor(area / n)), lado = mod * n;
+      desenharQr(ctx, matriz, cx - lado / 2, cyq + (cartao - lado) / 2, mod, '#000000');
+      // instrução + endereço
+      _ouvLinha(ctx, 'Aponte a c\u00E2mera do celular para o QR Code', cx, 225 * u, 180 * u, 7.5 * u, true, VERDE);
+      _ouvLinha(ctx, ouvidoriaUrlCurta(o.url || OUV_URL_PADRAO), cx, 235.5 * u, 180 * u, 6.8 * u, true, '#8B6914');
+      // passos
+      var passos = [['1', 'Escaneie o QR Code'], ['2', 'Conte o que aconteceu (pode enviar foto)'], ['3', 'Guarde o n\u00FAmero do protocolo para acompanhar']];
+      for (var i = 0; i < passos.length; i++) {
+        var px = (35 + i * 70) * u;
+        ctx.fillStyle = VERDE; ctx.beginPath(); ctx.arc(px, 251 * u, 6 * u, 0, Math.PI * 2); ctx.fill();
+        _ouvLinha(ctx, passos[i][0], px, 253.6 * u, 10 * u, 7.5 * u, true, '#FFFFFF');
+        _ouvParagrafo(ctx, passos[i][1], px, 264 * u, 58 * u, 4.4 * u, 5.4 * u, false, CINZA);
+      }
+      // rodapé
+      ctx.fillStyle = VERDE; ctx.fillRect(0, 280 * u, W, 17 * u);
+      _ouvLinha(ctx, 'N\u00E3o grava seu nome, telefone, IP nem localiza\u00E7\u00E3o \u00B7 NR-1 e Lei 14.457', cx, 290.5 * u, 190 * u, 4.4 * u, false, '#E7D9A3');
+    }
+    // ===== CARTAZ:FIM =====
   </script>
   <style>
     :root {
@@ -13445,6 +13579,12 @@
       const [edResp,setEdResp]=useState('');
       const [edPlano,setEdPlano]=useState('');
       const [ocupado,setOcupado]=useState(false);
+      // Aba QR Code / Cartaz
+      const [qrUrl,setQrUrl]=useState(OUV_URL_PADRAO);
+      const [qrEmpresa,setQrEmpresa]=useState('Lumar Alimentos · Cantina em Casa');
+      const [qrMatriz,setQrMatriz]=useState(null);
+      const [qrErro,setQrErro]=useState(null);
+      const cartazRef=React.useRef(null);
       const hoje=new Date();
       const [mesRel,setMesRel]=useState(`${hoje.getFullYear()}-${String(hoje.getMonth()+1).padStart(2,'0')}`);
 
@@ -13604,6 +13744,44 @@
         setTimeout(()=>URL.revokeObjectURL(a.href),2000);
       };
 
+      // ── QR Code / Cartaz ──
+      useEffect(()=>{
+        if(aba!=='qrcode') return;
+        let vivo=true;
+        const url=qrUrl.trim();
+        if(!/^https?:\/\/\S+$/i.test(url)){ setQrMatriz(null); setQrErro('Informe o endereço completo, começando com https://'); return; }
+        setQrErro(null);
+        carregarQRCode().then(f=>{ if(vivo) setQrMatriz(ouvidoriaQrMatriz(f,url)); }).catch(e=>{ if(vivo) setQrErro(e.message); });
+        return ()=>{ vivo=false; };
+      },[aba,qrUrl]);
+      useEffect(()=>{
+        if(aba!=='qrcode'||!qrMatriz||!cartazRef.current) return;
+        const cv=cartazRef.current; cv.width=2480; cv.height=3508;
+        desenharCartazOuvidoria(cv.getContext('2d'),2480,3508,qrMatriz,{url:qrUrl.trim(),empresa:qrEmpresa.trim()||undefined});
+      },[aba,qrMatriz,qrEmpresa,qrUrl]);
+      const baixarBlob=(blob,nome)=>{ const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download=nome; document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(a.href),3000); };
+      const baixarCartazPng=()=>{ cartazRef.current.toBlob(b=>baixarBlob(b,'cartaz-ouvidoria-A4.png'),'image/png'); };
+      const baixarCartazPdf=async()=>{
+        try{
+          const jp=await carregarJsPDF();
+          const doc=new jp.jsPDF({unit:'mm',format:'a4'});
+          doc.addImage(cartazRef.current.toDataURL('image/png'),'PNG',0,0,210,297,undefined,'MEDIUM');
+          doc.save('cartaz-ouvidoria-A4.pdf');
+        }catch(e){ toast('Erro ao gerar o PDF: '+e.message,'error'); }
+      };
+      const baixarQrPng=()=>{
+        const n=qrMatriz.length+8, mod=Math.floor(1200/n);
+        const cv=document.createElement('canvas'); cv.width=cv.height=mod*n;
+        desenharQrAvulso(cv.getContext('2d'),qrMatriz,1200);
+        cv.toBlob(b=>baixarBlob(b,'qrcode-ouvidoria.png'),'image/png');
+      };
+      const baixarQrPdf=async()=>{
+        try{
+          const jp=await carregarJsPDF();
+          ouvidoriaQrPdf(jp,qrMatriz,100).save('qrcode-ouvidoria.pdf');
+        }catch(e){ toast('Erro ao gerar o PDF: '+e.message,'error'); }
+      };
+
       const chipStatus=(st)=>{ const x=STATUS[st]||STATUS.nova; return <span style={{display:'inline-block',padding:'3px 9px',borderRadius:20,fontSize:11,fontWeight:700,background:x.bg,color:x.c}}>{x.l}</span>; };
       const chipGrav=(g)=>{ const x=GRAVIDADES[g]||GRAVIDADES.media; return <span style={{display:'inline-block',padding:'2px 7px',borderRadius:12,fontSize:10,fontWeight:700,background:x.bg,color:x.c}}>{x.l}</span>; };
       const chipPrazo=(m)=>{
@@ -13625,7 +13803,7 @@
             <button style={s.btnOutline} onClick={carregar}>🔄 Atualizar</button>
           </div>
           <div style={{display:'flex',gap:8,marginBottom:14,flexWrap:'wrap'}}>
-            {[['caixa',`📥 Caixa de entrada${qtdNovas?` (${qtdNovas} nova${qtdNovas>1?'s':''})`:''}${qtdAtrasadas?` · ⚠️ ${qtdAtrasadas} atrasada${qtdAtrasadas>1?'s':''}`:''}`],['relatorio','📊 Relatório mensal / NR-1']].map(([k,l])=>(
+            {[['caixa',`📥 Caixa de entrada${qtdNovas?` (${qtdNovas} nova${qtdNovas>1?'s':''})`:''}${qtdAtrasadas?` · ⚠️ ${qtdAtrasadas} atrasada${qtdAtrasadas>1?'s':''}`:''}`],['relatorio','📊 Relatório mensal / NR-1'],['qrcode','📲 QR Code / Cartaz']].map(([k,l])=>(
               <button key={k} onClick={()=>setAba(k)} style={aba===k?s.btn:s.btnOutline}>{l}</button>
             ))}
           </div>
@@ -13757,6 +13935,31 @@
                     <button style={s.btnAcc} disabled={ocupado||!nota.trim()} onClick={()=>salvarNota(sel)}>{tipoMsg==='retorno'?'Enviar retorno ao protocolo':'Registrar nota interna'}</button>
                   </div>
                 )}
+              </div>
+            </div>
+          )}
+
+          {aba==='qrcode'&&(
+            <div style={{display:'flex',gap:20,flexWrap:'wrap',alignItems:'flex-start'}}>
+              <div style={{...s.card,flex:'1 1 320px',maxWidth:520}}>
+                <div style={{fontWeight:700,color:C.pri,marginBottom:4}}>QR Code do canal de Ouvidoria</div>
+                <div style={{fontSize:12,color:C.muted,marginBottom:12}}>Quem escaneia abre o formulário anônimo. O mesmo QR Code fica sempre disponível aqui — baixe quando precisar usar em outra arte.</div>
+                <label style={s.label}>Endereço do formulário</label>
+                <input style={s.input} value={qrUrl} onChange={e=>setQrUrl(e.target.value)} placeholder="https://ouvidoria.cantinaemcasa.com/"/>
+                <div style={{fontSize:11,color:C.muted,margin:'4px 0 10px'}}>Se mudar o endereço, o QR Code muda — e os cartazes já impressos deixam de valer.</div>
+                <label style={s.label}>Texto da empresa no cartaz</label>
+                <input style={s.input} value={qrEmpresa} onChange={e=>setQrEmpresa(e.target.value)} placeholder="Lumar Alimentos · Cantina em Casa"/>
+                {qrErro&&<div style={{color:C.danger,fontSize:12,marginTop:10}}>{qrErro}</div>}
+                <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:8,marginTop:16}}>
+                  <button style={s.btn} disabled={!qrMatriz} onClick={baixarCartazPdf}>⬇️ Cartaz A4 (PDF)</button>
+                  <button style={s.btn} disabled={!qrMatriz} onClick={baixarCartazPng}>⬇️ Cartaz A4 (PNG)</button>
+                  <button style={s.btnOutline} disabled={!qrMatriz} onClick={baixarQrPdf}>⬇️ Só o QR Code (PDF)</button>
+                  <button style={s.btnOutline} disabled={!qrMatriz} onClick={baixarQrPng}>⬇️ Só o QR Code (PNG)</button>
+                </div>
+                <div style={{fontSize:11,color:C.muted,marginTop:10}}>Cartaz A4: PNG em 300 dpi (2480 × 3508). QR Code sozinho: PNG 1200 px com fundo branco; PDF vetorial (nítido em qualquer tamanho). Teste a leitura com o celular antes de imprimir.</div>
+              </div>
+              <div style={{flex:'0 1 380px'}}>
+                <canvas ref={cartazRef} style={{width:'100%',maxWidth:380,height:'auto',aspectRatio:'210 / 297',background:'#fff',borderRadius:8,boxShadow:'0 2px 10px rgba(0,0,0,.18)'}}/>
               </div>
             </div>
           )}

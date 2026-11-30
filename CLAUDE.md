@@ -77,3 +77,5 @@ Ao criar uma nova `...Page` ou adicionar/remover mais de ~100 linhas no `index.h
 `Grep "^\s*function [A-Z]\w+\("`, compare com o mapa e, se alguma Ã¢ncora estiver a mais de ~150 linhas do
 registrado, **avise o usuÃ¡rio** (uma frase) e ofereÃ§a atualizar o mapa e o total. Se este arquivo passar
 de ~80 linhas, avise tambÃ©m.
+
+Ouvidoria: OuvidoriaPage tem a aba **QR Code / Cartaz** (QR do formulário público, cartaz A4 em PNG/PDF e QR avulso em PNG/PDF vetorial). O desenho fica no bloco puro CARTAZ:INICIO/FIM do <head> (testes em scripts/cartaz.test.mjs); o QR vem do qrcode-generator (CDN sob demanda, devDependency só para os testes). Subdomínio ouvidoria.cantinaemcasa.com reescreve tudo para /ouvidoria/index.html (ercel.json).
