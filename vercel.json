@@ -6,6 +6,7 @@
     { "source": "/vagas/:path*", "destination": "https://vagas.cantinaemcasa.com/", "permanent": true }
   ],
   "rewrites": [
+    { "source": "/:path*", "has": [{ "type": "host", "value": "ouvidoria.cantinaemcasa.com" }], "destination": "/ouvidoria/index.html" },
     { "source": "/ouvidoria", "destination": "/ouvidoria/index.html" }
   ],
   "headers": [
