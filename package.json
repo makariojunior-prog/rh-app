@@ -8,6 +8,7 @@
     "@supabase/supabase-js": "^2.105.1"
   },
   "devDependencies": {
-    "@babel/standalone": "7.23.2"
+    "@babel/standalone": "7.23.2",
+    "qrcode-generator": "^1.4.4"
   }
 }
