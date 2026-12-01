@@ -1,7 +1,7 @@
 # CLAUDE.md
 
 SPA de RH da **Cantina em Casa / Lumar Alimentos**, em um único arquivo: `index.html`
-(~14.690 linhas, 1 MB). Interface e lógica em português (BR).
+(~16.000 linhas, 1,1 MB). Interface e lógica em português (BR).
 
 ## ⚠️ Como trabalhar no index.html
 
@@ -9,24 +9,26 @@ SPA de RH da **Cantina em Casa / Lumar Alimentos**, em um único arquivo: `index
 leia com `offset`/`limit`. As linhas abaixo são aproximadas (o arquivo cresce): confirme com Grep.
 Edições: `Edit` pontual; não reescreva blocos grandes.
 
-Mapa (linha aprox.): constantes/Supabase 1–135 · utilitários 244–755 (`fmtBRL` 244, `enviarArquivoRH` 280,
-`preencherTermo` 305, `parseCSV` 371, `parsePontoDetalhado` 408, `upsertRegistrosPonto` 434, `calcINSS` 513,
-`calcFGTS` 532, `calcPericulosidade` 535, exportação Domínio `DOMINIO:INICIO/FIM` 538–720) · `DashboardPage` 763 ·
-`AjudaPage` 1393 · `LoginPage` 1642 · `DocumentosColaborador` 1898 · `ColaboradoresPage` 2071 ·
-`AcessosPage` 3048 · `AtestadosPage` 3391 · `FeriasPage` 3607 · `RecrutamentoPage` 3875
-(`CampanhasRecrutamentoTab` 4730: publicar/pausar/excluir, ajuste da arte pela IA, alertas e análise de
+Mapa (linha aprox.): constantes/Supabase 1–135 · cartaz Ouvidoria `CARTAZ:INICIO/FIM` 150 · painel do ponto
+`PONTOVIVO:INICIO/FIM` 284 · utilitários 480–1070 (`fmtBRL` 482, `enviarArquivoRH` 518, `preencherTermo` 543,
+`parseCSV` 609, `parsePontoDetalhado` 646, `upsertRegistrosPonto` 672, `calcINSS` 751, `calcFGTS` 770,
+`calcPericulosidade` 773, exportação Domínio `DOMINIO:INICIO/FIM` 895–1070) · `DashboardPage` 1119 ·
+`AjudaPage` 1751 · `LoginPage` 2000 · `DocumentosColaborador` 2256 · `ColaboradoresPage` 2429 ·
+`AcessosPage` 3440 · `AtestadosPage` 3784 · `FeriasPage` 4000 · `RecrutamentoPage` 4268
+(`CampanhasRecrutamentoTab` 5123: publicar/pausar/excluir, ajuste da arte pela IA, alertas e análise de
 desempenho; arte Feed/Story desenhada em canvas por `renderizarArteNoCanvas`, com quebra de linha/auto-fonte) ·
-`AdiantamentosPage` 6755 · `GratificacoesTab` 7243 · `RelatoriosPage` 7597 · `ComprasPage` 7984 ·
-`FuncoesPage` 8292 · `DocumentosLegaisEmpresa` 8665 · `NormasPage` 8782 · `ExamesPage` 9086 ·
-`PontoPage` 10365 · `TermosPage` 10725 · `ModalExportacaoDominio` 10987 · `FolhaPage` 11260
-(`calcularColab` ~11590) · `PainelColaborador` 12625 · `OrcamentoPage` 12767 · `ConfiguracoesPage` 12939 ·
-`ComissoesPage` 12993 · `NoticiasTicker` 13459 · `SolicitarCompra` 13525 (botão do cabeçalho, envia ao app de
-Compras) · `App()` 13584 (login, sidebar fixa/recolhível, roteamento, VT).
+`AdiantamentosPage` 7148 · `GratificacoesTab` 7636 · `RelatoriosPage` 7990 · `ComprasPage` 8377 ·
+`FuncoesPage` 8685 · `DocumentosLegaisEmpresa` 9058 · `NormasPage` 9175 · `ExamesPage` 9479 ·
+`PontoAoVivo` 10759 (aba 📡 Hoje) · `PontoPage` 10920 · `TermosPage` 11299 · `ModalExportacaoDominio` 11561 ·
+`FolhaPage` 11834 (`calcularColab` ~12294) · `PainelColaborador` 13451 · `OrcamentoPage` 13595 ·
+`ConfiguracoesPage` 13767 · `OuvidoriaPage` 13821 · `ComissoesPage` 14305 · `NoticiasTicker` 14771 ·
+`SolicitarCompra` 14837 (botão do cabeçalho, envia ao app de Compras) · `App()` 14896 (login, sidebar
+fixa/recolhível, roteamento, VT).
 
 Vagas públicas: o site (Vercel, projeto `vagas-cantina`) está no repo `vagas-cantina`; `/vagas` aqui só redireciona para ele
 (candidatos anônimos → `candidatos` + bucket `curriculos`). Migrations do RH em `supabase/migrations/`
 (as antigas em `sql/`); edge functions em `supabase/functions` (`rh-usuarios`, `rh-campanha-ia`,
-`rh-campanha-analise`). Backup do Supabase: `backup/` e `docs/backup/`.
+`rh-campanha-analise`, `ponto-ingest`). Backup do Supabase: `backup/` e `docs/backup/`.
 
 ## Executar
 
@@ -68,6 +70,11 @@ só backend: `REVOKE ALL ... FROM PUBLIC, anon, authenticated` + `GRANT ALL ... 
 3. Feriados BR via `calcularFeriadosBR` (Páscoa por Meeus/Jones/Butcher).
 4. `calcularColab()` calcula perda de DSR, dias CAJU, horas extras, assiduidade e descontos.
 5. Exporta CSV (`;`, para Excel) e PDF; a folha pode ser salva em `folha_mensal`.
+
+Ponto em tempo real: o agente PowerShell `agente-ponto/` (PC do iPonto, na fábrica) lê o AFD do relógio
+iDClass 671 a cada 5 min e envia à edge function `ponto-ingest` (sem JWT; token conferido pelo hash em
+`ponto_agente_tokens`) → `batidas_ponto` (empresa pelo CPF do colaborador). Só leitura no app: Banco de Ponto
+→ 📡 Hoje. A folha segue pelo CSV. Instalação e troca de token: `agente-ponto/LEIA-ME.md`.
 
 Padrões (editáveis em ⚙️ Configurações): passagem VT `R$ 4,30`, DSR `R$ 7,20`.
 
