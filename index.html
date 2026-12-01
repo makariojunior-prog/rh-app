@@ -280,6 +280,110 @@
       _ouvLinha(ctx, 'N\u00E3o grava seu nome, telefone, IP nem localiza\u00E7\u00E3o \u00B7 NR-1 e Lei 14.457', cx, 290.5 * u, 190 * u, 4.4 * u, false, '#E7D9A3');
     }
     // ===== CARTAZ:FIM =====
+
+    // ===== PONTOVIVO:INICIO =====
+    // Painel "📡 Hoje" do Banco de Ponto: situação de cada colaborador no dia a partir das batidas
+    // automáticas (tabela batidas_ponto, alimentada pelo agente-ponto). Bloco puro (sem React,
+    // Supabase ou DOM), testado em scripts/pontovivo.test.mjs.
+    var PV_TOLERANCIA = 10; // mesma regra da Folha: atraso = mais de 10 min na entrada ou na volta do almoço
+    var PV_ORDEM = { ausente:0, atrasado:1, aguardando:2, sem_escala:3, presente:4, atestado_meio:5, atestado:6, ferias:7, folga:8 };
+
+    function pvNorm(n){ return String(n||'').normalize('NFD').replace(/[̀-ͯ]/g,'').toUpperCase().replace(/\s+/g,' ').trim(); }
+    function pvCpf(c){ var d=String(c||'').replace(/\D/g,''); return d.length>=9&&d.length<=11 ? d.padStart(11,'0') : ''; }
+    // "08:05" → 485. Vazio, "00:00" ou inválido → null (sem horário previsto).
+    function pvMin(h){
+      var m=/^(\d{1,2}):(\d{2})/.exec(String(h||'').trim());
+      if(!m) return null;
+      var v=parseInt(m[1],10)*60+parseInt(m[2],10);
+      return v>0 ? v : null;
+    }
+    function pvDow(iso){ return new Date(iso+'T12:00:00').getDay(); }
+
+    // Escala prevista por colaborador e dia da semana, tirada do último CSV do iPonto importado
+    // (registros_ponto.previsto_*): para cada dia da semana vale o registro mais recente com entrada.
+    // Retorna { NOME_NORMALIZADO: { 0..6: {e1,s1,e2,s2,data} } }.
+    function pvEscalaPorColab(registros){
+      var mapa={};
+      (registros||[]).forEach(function(r){
+        if(pvMin(r.previsto_e1)==null||!r.data) return;
+        var k=pvNorm(r.colaborador_nome), dw=pvDow(r.data);
+        if(!mapa[k]) mapa[k]={};
+        var atual=mapa[k][dw];
+        if(!atual||r.data>atual.data) mapa[k][dw]={e1:r.previsto_e1,s1:r.previsto_s1||'',e2:r.previsto_e2||'',s2:r.previsto_s2||'',data:r.data};
+      });
+      return mapa;
+    }
+
+    function pvFolga(iso, jornada, feriadosSet){
+      var dw=pvDow(iso);
+      return dw===0 || (jornada==='SEG-SEX' && dw===6) || !!(feriadosSet && feriadosSet.has(iso));
+    }
+
+    // Situação de um colaborador no dia.
+    //   batidas: ['HH:MM', ...] em ordem; previsto: {e1,s1,e2,s2} ou null; ausencia: 'atestado' |
+    //   'atestado_meio' | 'ferias' | null; agoraMin: minutos desde 00:00 (só conta se ehHoje).
+    // Retorna { status, situacao, atrasoMin, atrasoTipo, extra }.
+    function pvStatus(o){
+      var bat=o.batidas||[], n=bat.length, prev=o.previsto||null;
+      var tol=o.tolerancia==null?PV_TOLERANCIA:o.tolerancia;
+      var e1=prev?pvMin(prev.e1):null, e2=prev?pvMin(prev.e2):null;
+      if(n===0){
+        if(o.ausencia) return {status:o.ausencia};
+        if(o.folga) return {status:'folga'};
+        if(e1==null) return {status:'sem_escala'};
+        if(o.ehHoje && o.agoraMin<=e1+tol) return {status:'aguardando'};
+        return {status:'ausente'};
+      }
+      var r={status:'presente', situacao:'', atrasoMin:0, atrasoTipo:null, extra:!!o.folga};
+      if(n%2===1) r.situacao = o.ehHoje ? 'trabalhando' : 'incompleto';
+      else if(n===2 && e2!=null) r.situacao = o.ehHoje ? 'intervalo' : 'incompleto';
+      else r.situacao='saiu';
+      if(o.folga) return r; // trabalhou em folga/feriado: não há atraso a medir
+      var b1=pvMin(bat[0]);
+      if(e1!=null && b1!=null && b1>e1+tol){ r.atrasoMin=b1-e1; r.atrasoTipo='entrada'; }
+      if(e2!=null){
+        var b3=n>=3?pvMin(bat[2]):null;
+        var volta = b3!=null ? b3-e2 : (n===2 && o.ehHoje && o.agoraMin!=null ? o.agoraMin-e2 : 0);
+        if(volta>tol && volta>r.atrasoMin){ r.atrasoMin=volta; r.atrasoTipo = b3!=null ? 'almoco' : 'almoco_pendente'; }
+      }
+      if(r.atrasoMin>0) r.status='atrasado';
+      return r;
+    }
+
+    // Monta o painel do dia.
+    //   colabs: [{nome,cpf,jornada}]; batidas: [{cpf,pis,hora}] do dia; escalas: pvEscalaPorColab();
+    //   ausencias: { NOME_NORMALIZADO: { iso: status } }; feriadosSet: Set de 'AAAA-MM-DD'.
+    // Retorna { linhas:[{nome,cpf,batidas,previsto,...pvStatus}], naoIdentificadas:[{id,horas}], resumo }.
+    function pvMontarPainel(o){
+      var porCpf={}, naoId={};
+      (o.batidas||[]).forEach(function(b){
+        var c=pvCpf(b.cpf);
+        if(c){ (porCpf[c]=porCpf[c]||[]).push(b.hora); return; }
+        var id=b.pis?('PIS '+b.pis):'sem identificação';
+        (naoId[id]=naoId[id]||[]).push(b.hora);
+      });
+      var usados={}, dw=pvDow(o.iso);
+      var linhas=(o.colabs||[]).map(function(c){
+        var cpf=pvCpf(c.cpf), k=pvNorm(c.nome);
+        var bat=cpf&&porCpf[cpf]?porCpf[cpf].slice().sort():[];
+        if(cpf&&porCpf[cpf]) usados[cpf]=true;
+        var previsto=(o.escalas&&o.escalas[k]&&o.escalas[k][dw])||null;
+        var aus=(o.ausencias&&o.ausencias[k]&&o.ausencias[k][o.iso])||null;
+        var st=pvStatus({batidas:bat, previsto:previsto, ausencia:aus, folga:pvFolga(o.iso,c.jornada,o.feriadosSet),
+          agoraMin:o.agoraMin, ehHoje:o.ehHoje, tolerancia:o.tolerancia});
+        return Object.assign({nome:c.nome, cpf:cpf, semCpf:!cpf, batidas:bat, previsto:previsto}, st);
+      });
+      Object.keys(porCpf).forEach(function(c){ if(!usados[c]) naoId['CPF '+c]=porCpf[c].slice().sort(); });
+      linhas.sort(function(a,b){ return (PV_ORDEM[a.status]-PV_ORDEM[b.status]) || a.nome.localeCompare(b.nome,'pt-BR'); });
+      var resumo={};
+      linhas.forEach(function(l){ resumo[l.status]=(resumo[l.status]||0)+1; });
+      return {
+        linhas:linhas,
+        naoIdentificadas:Object.keys(naoId).sort().map(function(id){ return {id:id, horas:naoId[id].slice().sort()}; }),
+        resumo:resumo
+      };
+    }
+    // ===== PONTOVIVO:FIM =====
   </script>
   <style>
     :root {
@@ -10651,6 +10755,168 @@
         };
       }
 
+      // ─── 📡 Hoje: situação do dia a partir das batidas automáticas (agente-ponto) ──────────
+      function PontoAoVivo({ colabAPI, empresaId }) {
+        const isoHoje = () => toISO(new Date());
+        const [dia, setDia] = React.useState(isoHoje());
+        const [dados, setDados] = React.useState({ batidas: [], registros: [], agentes: [], aus: {} });
+        const [loading, setLoading] = React.useState(true);
+        const [erro, setErro] = React.useState(null);
+        const [filtro, setFiltro] = React.useState('');
+        const [agora, setAgora] = React.useState(new Date());
+
+        const carregar = React.useCallback(async () => {
+          if (!empresaId) return;
+          setLoading(true); setErro(null);
+          try {
+            const d0 = new Date(dia + 'T12:00:00'); d0.setDate(d0.getDate() - 42);
+            const desde = toISO(d0);
+            const registros = [];
+            for (let from = 0; ; from += 1000) { // escala prevista: últimas 6 semanas do CSV do iPonto
+              const { data, error } = await _supa.from('registros_ponto')
+                .select('colaborador_nome,data,previsto_e1,previsto_s1,previsto_e2,previsto_s2')
+                .eq('empresa_id', empresaId).gte('data', desde).lt('data', dia).order('id').range(from, from + 999);
+              if (error) throw error;
+              registros.push(...(data || []));
+              if (!data || data.length < 1000) break;
+            }
+            const [bat, ag, mapaAt, mapaFe] = await Promise.all([
+              _supa.from('batidas_ponto').select('cpf,pis,hora,data_hora').eq('empresa_id', empresaId).eq('data', dia).order('data_hora'),
+              _supa.from('ponto_agentes').select('*').eq('empresa_id', empresaId),
+              carregarMapaAtestados(empresaId, dia, dia).catch(() => ({})),
+              carregarMapaFerias(empresaId, dia, dia).catch(() => ({})),
+            ]);
+            if (bat.error) throw bat.error;
+            const aus = {};
+            Object.entries(mapaFe).forEach(([k, v]) => { aus[k] = { ...v }; });
+            Object.entries(mapaAt).forEach(([k, v]) => { aus[k] = { ...(aus[k] || {}), ...v }; });
+            setDados({ batidas: bat.data || [], registros, agentes: ag.data || [], aus });
+          } catch (e) {
+            setErro(/batidas_ponto|ponto_agentes/.test(e.message || '') ? 'As tabelas do ponto automático ainda não foram criadas no banco (migration rh_batidas_ponto).' : (e.message || String(e)));
+          }
+          setLoading(false);
+          setAgora(new Date());
+        }, [empresaId, dia]);
+
+        React.useEffect(() => { carregar(); }, [carregar]);
+        React.useEffect(() => { // atualiza sozinho a cada 2 min quando é hoje
+          if (dia !== isoHoje()) return;
+          const t = setInterval(carregar, 120000);
+          return () => clearInterval(t);
+        }, [carregar, dia]);
+
+        const ehHoje = dia === isoHoje();
+        const painel = React.useMemo(() => {
+          let fer = []; try { fer = JSON.parse(localStorage.getItem('rh_feriados') || '[]'); } catch (e) {}
+          const feriadosSet = new Set([...fer, ...Object.keys(calcularFeriadosBR(Number(dia.slice(0, 4))))]);
+          return pvMontarPainel({
+            iso: dia, ehHoje, agoraMin: agora.getHours() * 60 + agora.getMinutes(),
+            colabs: (colabAPI || []).filter(c => !c.admissao || c.admissao <= dia),
+            batidas: dados.batidas, escalas: pvEscalaPorColab(dados.registros), ausencias: dados.aus, feriadosSet,
+          });
+        }, [dados, colabAPI, dia, ehHoje, agora]);
+
+        const ST = {
+          ausente:      { l: 'Ausente',      bg: '#FEE2E2', fg: '#991B1B', ic: '🔴' },
+          atrasado:     { l: 'Atrasado',     bg: '#FEF3C7', fg: '#92400E', ic: '🟠' },
+          aguardando:   { l: 'Aguardando',   bg: '#EFF6FF', fg: '#1D4ED8', ic: '⏳' },
+          sem_escala:   { l: 'Sem escala',   bg: '#F3F4F6', fg: '#4B5563', ic: '❔' },
+          presente:     { l: 'Presente',     bg: '#DCFCE7', fg: '#166534', ic: '🟢' },
+          atestado_meio:{ l: 'Atestado ½',   bg: '#F3E8FF', fg: '#6B21A8', ic: '🏥' },
+          atestado:     { l: 'Atestado',     bg: '#F3E8FF', fg: '#6B21A8', ic: '🏥' },
+          ferias:       { l: 'Férias',       bg: '#E0F2FE', fg: '#075985', ic: '🏖️' },
+          folga:        { l: 'Folga',        bg: '#F3F4F6', fg: '#4B5563', ic: '💤' },
+        };
+        const SIT = { trabalhando: 'trabalhando', intervalo: 'no intervalo', saiu: 'encerrou', incompleto: '⚠️ batida faltando' };
+        const minTxt = m => m >= 60 ? `${Math.floor(m / 60)}h${String(m % 60).padStart(2, '0')}` : `${m} min`;
+        const atrasoTxt = l => !l.atrasoMin ? '' : l.atrasoTipo === 'entrada' ? `entrada +${minTxt(l.atrasoMin)}`
+          : l.atrasoTipo === 'almoco' ? `volta do almoço +${minTxt(l.atrasoMin)}` : `ainda no almoço (+${minTxt(l.atrasoMin)})`;
+
+        // Saúde do agente do relógio
+        const avisos = [];
+        if (!erro && !loading) {
+          if (!dados.agentes.length) avisos.push({ cor: 'info', t: 'Nenhum agente do relógio conectado ainda. Instale o agente-ponto no PC da empresa (veja agente-ponto/LEIA-ME.md).' });
+          dados.agentes.forEach(a => {
+            const min = a.ultimo_contato ? Math.round((Date.now() - new Date(a.ultimo_contato)) / 60000) : null;
+            if (a.ultimo_erro) avisos.push({ cor: 'erro', t: `Relógio ${a.rep}: o agente não está conseguindo ler as batidas — ${a.ultimo_erro}` });
+            else if (min == null || min > 20) avisos.push({ cor: 'alerta', t: `Relógio ${a.rep}: sem contato do agente há ${min == null ? '—' : minTxt(min)}. O PC da empresa pode estar desligado ou sem internet; as batidas chegam quando ele voltar.` });
+          });
+        }
+        const corAviso = { info: ['#EFF6FF', '#1D4ED8'], alerta: ['#FEF3C7', '#92400E'], erro: ['#FEE2E2', '#991B1B'] };
+        const ultimoContato = dados.agentes.map(a => a.ultimo_contato).filter(Boolean).sort().pop();
+
+        const linhas = filtro ? painel.linhas.filter(l => l.status === filtro) : painel.linhas;
+        const th = { textAlign: 'left', padding: '8px 10px', fontSize: 12, color: C.muted, borderBottom: `1px solid ${C.border}` };
+        const td = { padding: '8px 10px', fontSize: 13, borderBottom: `1px solid ${C.border}`, verticalAlign: 'top' };
+
+        return (
+          <div>
+            <div style={{ ...s.card, marginBottom: 12, display: 'flex', gap: 12, alignItems: 'flex-end', flexWrap: 'wrap' }}>
+              <div>
+                <label style={s.label}>Dia</label>
+                <input type="date" value={dia} max={isoHoje()} onChange={e => e.target.value && setDia(e.target.value)} style={{ ...s.input, width: 160 }} />
+              </div>
+              <button onClick={carregar} style={s.btnOutline} disabled={loading}>{loading ? '⏳ Atualizando…' : '🔄 Atualizar'}</button>
+              <div style={{ fontSize: 12, color: C.muted, marginLeft: 'auto', textAlign: 'right' }}>
+                {ehHoje ? `Atualiza sozinho a cada 2 min · ${agora.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}` : 'Dia anterior'}
+                {ultimoContato && <div>Última leitura do relógio: {new Date(ultimoContato).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</div>}
+              </div>
+            </div>
+
+            {erro && <div style={{ ...s.card, background: '#FEE2E2', color: '#991B1B', marginBottom: 12 }}>❌ {erro}</div>}
+            {avisos.map((a, i) => <div key={i} style={{ ...s.card, background: corAviso[a.cor][0], color: corAviso[a.cor][1], marginBottom: 12, fontSize: 13 }}>{a.cor === 'erro' ? '❌' : a.cor === 'alerta' ? '⚠️' : 'ℹ️'} {a.t}</div>)}
+
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 12 }}>
+              <button onClick={() => setFiltro('')} style={{ ...s.btnOutline, fontWeight: filtro === '' ? 800 : 400 }}>Todos ({painel.linhas.length})</button>
+              {Object.keys(ST).filter(k => painel.resumo[k]).map(k => (
+                <button key={k} onClick={() => setFiltro(filtro === k ? '' : k)}
+                  style={{ border: filtro === k ? `2px solid ${ST[k].fg}` : '2px solid transparent', background: ST[k].bg, color: ST[k].fg, borderRadius: 999, padding: '6px 12px', fontSize: 13, fontWeight: 700, cursor: 'pointer' }}>
+                  {ST[k].ic} {ST[k].l}: {painel.resumo[k]}
+                </button>
+              ))}
+            </div>
+
+            <div style={{ ...s.card, padding: 0, overflowX: 'auto' }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 640 }}>
+                <thead><tr><th style={th}>Colaborador</th><th style={th}>Situação</th><th style={th}>Previsto</th><th style={th}>Batidas</th></tr></thead>
+                <tbody>
+                  {linhas.map(l => (
+                    <tr key={l.nome}>
+                      <td style={td}>
+                        <div style={{ fontWeight: 600 }}>{l.nome}</div>
+                        {l.semCpf && <div style={{ fontSize: 11, color: '#B45309' }}>sem CPF no cadastro — batidas não são associadas</div>}
+                      </td>
+                      <td style={td}>
+                        <span style={{ background: ST[l.status].bg, color: ST[l.status].fg, borderRadius: 999, padding: '2px 10px', fontSize: 12, fontWeight: 700, whiteSpace: 'nowrap' }}>{ST[l.status].ic} {ST[l.status].l}</span>
+                        {(l.situacao || l.atrasoMin > 0 || l.extra) && <div style={{ fontSize: 12, color: C.muted, marginTop: 3 }}>
+                          {[SIT[l.situacao], atrasoTxt(l), l.extra ? 'trabalhou em folga/feriado' : ''].filter(Boolean).join(' · ')}
+                        </div>}
+                      </td>
+                      <td style={{ ...td, color: C.muted, whiteSpace: 'nowrap' }}>{l.previsto ? [l.previsto.e1, l.previsto.s1, l.previsto.e2, l.previsto.s2].filter(h => pvMin(h) != null).join(' · ') : '—'}</td>
+                      <td style={{ ...td, fontFamily: 'monospace', whiteSpace: 'nowrap' }}>{l.batidas.length ? l.batidas.join('  ') : '—'}</td>
+                    </tr>
+                  ))}
+                  {!linhas.length && <tr><td colSpan={4} style={{ ...td, textAlign: 'center', color: C.muted }}>{loading ? 'Carregando…' : 'Nenhum colaborador neste filtro.'}</td></tr>}
+                </tbody>
+              </table>
+            </div>
+
+            {painel.naoIdentificadas.length > 0 && (
+              <div style={{ ...s.card, marginTop: 12, background: '#FFFBEB' }}>
+                <div style={{ fontWeight: 700, color: '#92400E', marginBottom: 6 }}>⚠️ Batidas não identificadas ({painel.naoIdentificadas.length})</div>
+                <div style={{ fontSize: 12, color: C.muted, marginBottom: 8 }}>O CPF registrado no relógio não bate com nenhum colaborador ativo. Confira o CPF no cadastro do colaborador.</div>
+                {painel.naoIdentificadas.map(n => <div key={n.id} style={{ fontSize: 13, fontFamily: 'monospace' }}>{n.id}: {n.horas.join('  ')}</div>)}
+              </div>
+            )}
+
+            <div style={{ fontSize: 12, color: C.muted, marginTop: 10 }}>
+              Previsto = escala do último CSV do iPonto importado (mesmo dia da semana, últimas 6 semanas). Atraso = mais de {PV_TOLERANCIA} min na entrada ou na volta do almoço, como na Folha.
+              O fechamento da folha continua pelo CSV importado na aba 📋 Banco.
+            </div>
+          </div>
+        );
+      }
+
       function PontoPage({ colabAPI, empresaId, isAdmin }) {
         const hoje = new Date();
         const mesAtual = `${hoje.getFullYear()}-${String(hoje.getMonth()+1).padStart(2,'0')}`;
@@ -10670,6 +10936,8 @@
         const [showFeriados, setShowFeriados] = React.useState(false);
         const [novoFeriado, setNovoFeriado] = React.useState("");
         const [atestadosMapa, setAtestadosMapa] = React.useState({}); // atestados (🏥) e férias (🏖️) dos módulos → status automático por dia
+        const [vista, setVista] = React.useState(()=>{ try{ return localStorage.getItem('rh_ponto_vista')||'banco'; }catch(e){ return 'banco'; } });
+        React.useEffect(()=>{ try{ localStorage.setItem('rh_ponto_vista',vista); }catch(e){} },[vista]);
 
         const hhmmToMin = str => { if(!str||str==="00:00") return 0; const [h,m]=str.split(":"); return parseInt(h)*60+parseInt(m||0); };
         const horVal = h => h && h !== "" && h !== "00:00";
@@ -10786,6 +11054,22 @@
           {v:"folga",l:"Folga"},
         ];
 
+        const abasVista = (
+          <div style={{display:'flex',gap:6,margin:'10px 0 14px'}}>
+            {[{k:'hoje',l:'📡 Hoje (tempo real)'},{k:'banco',l:'📋 Banco (CSV do iPonto)'}].map(t=>(
+              <button key={t.k} onClick={()=>setVista(t.k)} style={vista===t.k?s.btn:s.btnOutline}>{t.l}</button>
+            ))}
+          </div>
+        );
+        if(vista==='hoje') return (
+          <div>
+            <div style={{fontSize:20,fontWeight:800,color:C.pri}}>📡 Ponto de hoje</div>
+            <div style={{fontSize:13,color:C.muted}}>Batidas lidas do relógio automaticamente: faltas, atrasos e quem está trabalhando agora</div>
+            {abasVista}
+            <PontoAoVivo colabAPI={colabAPI} empresaId={empresaId}/>
+          </div>
+        );
+
         return (
           <div>
             <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:4}}>
@@ -10804,6 +11088,7 @@
               </div>
             </div>
 
+            {abasVista}
             {csvStatus&&<div style={{...s.card,background:csvStatus.ok===true?'#DCFCE7':csvStatus.ok===false?'#FEE2E2':'#EFF6FF',color:csvStatus.ok===true?'#166534':csvStatus.ok===false?'#991B1B':'#1D4ED8',margin:"12px 0"}}>{csvStatus.msg}</div>}
             {status&&<div style={{...s.card,background:status.ok===true?'#DCFCE7':'#FEE2E2',color:status.ok===true?'#166534':'#991B1B',margin:"12px 0",cursor:'pointer'}} onClick={()=>setStatus(null)}>{status.msg} <span style={{opacity:0.5,fontSize:11}}>✕</span></div>}
 

@@ -1,0 +1,107 @@
+// Painel "📡 Hoje" do Banco de Ponto (bloco PONTOVIVO do index.html).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { carregarPontoVivo } from './pontovivo.mjs';
+
+const { pvMin, pvCpf, pvEscalaPorColab, pvFolga, pvStatus, pvMontarPainel } = carregarPontoVivo();
+const PREV = { e1: '08:00', s1: '12:00', e2: '13:00', s2: '17:00' };
+const ter = '2026-12-01'; // terça-feira
+
+test('pvMin / pvCpf', () => {
+  assert.equal(pvMin('08:05'), 485);
+  assert.equal(pvMin('00:00'), null);
+  assert.equal(pvMin(''), null);
+  assert.equal(pvCpf('123.456.789-01'), '12345678901');
+  assert.equal(pvCpf('1234567890'), '01234567890');
+  assert.equal(pvCpf(''), '');
+});
+
+test('escala: registro mais recente com entrada, por dia da semana', () => {
+  const esc = pvEscalaPorColab([
+    { colaborador_nome: 'Ana Sá', data: '2026-11-17', previsto_e1: '07:00', previsto_e2: '12:00' }, // terça
+    { colaborador_nome: 'ANA SA', data: '2026-11-24', previsto_e1: '08:00', previsto_e2: '13:00' }, // terça, mais recente
+    { colaborador_nome: 'Ana Sá', data: '2026-11-29', previsto_e1: '00:00' },                      // domingo sem escala
+  ]);
+  assert.equal(esc.ANA_SA, undefined);
+  assert.equal(esc['ANA SA'][2].e1, '08:00');
+  assert.equal(esc['ANA SA'][0], undefined);
+});
+
+test('folga: domingo, sábado na SEG-SEX e feriado', () => {
+  assert.equal(pvFolga('2026-12-06', 'SEG-SAB'), true);
+  assert.equal(pvFolga('2026-12-05', 'SEG-SEX'), true);
+  assert.equal(pvFolga('2026-12-05', 'SEG-SAB'), false);
+  assert.equal(pvFolga('2026-12-25', 'SEG-SAB', new Set(['2026-12-25'])), true);
+});
+
+test('sem batida: aguardando dentro da tolerância, ausente depois', () => {
+  const base = { batidas: [], previsto: PREV, ehHoje: true };
+  assert.equal(pvStatus({ ...base, agoraMin: 8 * 60 + 10 }).status, 'aguardando');
+  assert.equal(pvStatus({ ...base, agoraMin: 8 * 60 + 11 }).status, 'ausente');
+  assert.equal(pvStatus({ ...base, ehHoje: false }).status, 'ausente');
+  assert.equal(pvStatus({ ...base, agoraMin: 900, ausencia: 'atestado' }).status, 'atestado');
+  assert.equal(pvStatus({ ...base, agoraMin: 900, folga: true }).status, 'folga');
+  assert.equal(pvStatus({ batidas: [], previsto: null, ehHoje: true, agoraMin: 900 }).status, 'sem_escala');
+});
+
+test('atraso na entrada só acima de 10 min (regra da Folha)', () => {
+  const a = pvStatus({ batidas: ['08:10'], previsto: PREV, ehHoje: true, agoraMin: 600 });
+  assert.equal(a.status, 'presente');
+  assert.equal(a.situacao, 'trabalhando');
+  const b = pvStatus({ batidas: ['08:25'], previsto: PREV, ehHoje: true, agoraMin: 600 });
+  assert.equal(b.status, 'atrasado');
+  assert.equal(b.atrasoMin, 25);
+  assert.equal(b.atrasoTipo, 'entrada');
+});
+
+test('volta do almoço: atrasada, e pendente enquanto está no intervalo', () => {
+  const v = pvStatus({ batidas: ['08:00', '12:00', '13:20'], previsto: PREV, ehHoje: true, agoraMin: 900 });
+  assert.equal(v.status, 'atrasado');
+  assert.equal(v.atrasoTipo, 'almoco');
+  assert.equal(v.atrasoMin, 20);
+  const p = pvStatus({ batidas: ['08:00', '12:00'], previsto: PREV, ehHoje: true, agoraMin: 13 * 60 + 15 });
+  assert.equal(p.situacao, 'intervalo');
+  assert.equal(p.atrasoTipo, 'almoco_pendente');
+  const ok = pvStatus({ batidas: ['08:00', '12:00'], previsto: PREV, ehHoje: true, agoraMin: 12 * 60 + 30 });
+  assert.equal(ok.status, 'presente');
+});
+
+test('dia passado com batida ímpar = incompleto; 4 batidas = saiu', () => {
+  assert.equal(pvStatus({ batidas: ['08:00', '12:00', '13:00'], previsto: PREV, ehHoje: false }).situacao, 'incompleto');
+  assert.equal(pvStatus({ batidas: ['08:00', '12:00', '13:00', '17:00'], previsto: PREV, ehHoje: false }).situacao, 'saiu');
+});
+
+test('trabalho em folga não gera atraso', () => {
+  const r = pvStatus({ batidas: ['10:00'], previsto: PREV, folga: true, ehHoje: true, agoraMin: 700 });
+  assert.equal(r.status, 'presente');
+  assert.equal(r.extra, true);
+});
+
+test('painel: casa batidas por CPF, ordena por gravidade e lista não identificadas', () => {
+  const p = pvMontarPainel({
+    iso: ter, ehHoje: true, agoraMin: 9 * 60,
+    colabs: [
+      { nome: 'Bruno', cpf: '111.111.111-11', jornada: 'SEG-SAB' },
+      { nome: 'Ana', cpf: '22222222222', jornada: 'SEG-SAB' },
+      { nome: 'Caio', cpf: '', jornada: 'SEG-SAB' },
+      { nome: 'Duda', cpf: '33333333333', jornada: 'SEG-SAB' },
+    ],
+    batidas: [
+      { cpf: '11111111111', hora: '08:30' },
+      { cpf: '22222222222', hora: '07:58' },
+      { cpf: '99999999999', hora: '08:01' },
+      { cpf: null, pis: '012345678901', hora: '08:02' },
+    ],
+    escalas: { BRUNO: { 2: PREV }, ANA: { 2: PREV }, CAIO: { 2: PREV }, DUDA: { 2: PREV } },
+    ausencias: { DUDA: { [ter]: 'ferias' } },
+  });
+  assert.deepEqual(p.linhas.map((l) => [l.nome, l.status]), [
+    ['Caio', 'ausente'], ['Bruno', 'atrasado'], ['Ana', 'presente'], ['Duda', 'ferias'],
+  ]);
+  assert.equal(p.linhas[0].semCpf, true);
+  assert.deepEqual(p.naoIdentificadas, [
+    { id: 'CPF 99999999999', horas: ['08:01'] },
+    { id: 'PIS 012345678901', horas: ['08:02'] },
+  ]);
+  assert.equal(p.resumo.ausente, 1);
+});
