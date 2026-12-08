@@ -18,3 +18,14 @@ Thumbs.db
 # Logs
 *.log
 npm-debug.log*
+
+# Rascunho local
+RegistroVT (Backup)
+
+# Build de produção (gerado por npm run build)
+dist/
+
+# Agente do ponto: token e resultados ficam só no pacote do Drive
+agente-ponto/config-inicial.json
+agente-ponto/RESULTADO-INSTALACAO.txt
+agente-ponto/INSTALADO-OK
