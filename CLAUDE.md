@@ -75,6 +75,7 @@ Ponto em tempo real: o agente PowerShell `agente-ponto/` (PC do iPonto, na fábr
 iDClass 671 a cada 5 min e envia à edge function `ponto-ingest` (sem JWT; token conferido pelo hash em
 `ponto_agente_tokens`) → `batidas_ponto` (empresa pelo CPF do colaborador). Só leitura no app: Banco de Ponto
 → 📡 Hoje. A folha segue pelo CSV. Também no card 🚨 Ausências do Dashboard. O iDClass só responde ao `curl.exe`.
+WhatsApp do RH (`rh-alerta-ponto`, `rh-wa-webhook`) avisa a gerência e pergunta ao ausente; o app de Produção lê a ação `desfalques`.
 Instalação: `agente-ponto/LEIA-ME.md`; estado, aprendizados e pendências: `docs/ponto-tempo-real.md`.
 
 Padrões (editáveis em ⚙️ Configurações): passagem VT `R$ 4,30`, DSR `R$ 7,20`.

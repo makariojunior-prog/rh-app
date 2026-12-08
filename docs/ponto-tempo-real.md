@@ -4,7 +4,7 @@ Atualizado em 08/12/2026. Instalação e manutenção do agente: `agente-ponto/L
 
 ## Estado
 
-Em produção e funcionando (PRs #32, #34, #35).
+Em produção e funcionando (PRs #32 a #42; Produção: cantina-producao#5).
 
 - Agente instalado no PC do iPonto, na fábrica (`DESKTOP-RURVRP0`), tarefa "RH - Agente do Ponto" a cada 5 min.
 - Relógio Control iD iDClass 671 em `192.168.15.199:443`, rede `VIVOFIBRA-LUMAR` (PC em `192.168.15.19`).
@@ -23,20 +23,26 @@ Em produção e funcionando (PRs #32, #34, #35).
 - Faltantes só são apontados com leitura do relógio de até 20 min e sem erro (`pvLeituraConfiavel`).
 - Atraso: mais de 10 min na entrada ou na volta do almoço (mesma regra da Folha); atraso com atestado não conta.
 
-## Alerta por WhatsApp
+## Alertas e conversas por WhatsApp
 
-- Função `rh-alerta-ponto` (sem JWT; segredo do cofre ou login admin), pela conexão do RH no DigiSAC.
-- Números, horário e liga/desliga em ⚙️ Configurações; histórico em `rh_alerta_ponto_envios`; pg_cron `rh-alerta-ponto`.
-- Não envia com o relógio sem leitura recente. Feriados cadastrados só no navegador não chegam à função;
-  o automático se protege não enviando em dia sem nenhuma batida.
+Função `rh-alerta-ponto` (sem JWT; segredo do cofre ou login admin), pg_cron a cada 5 min de seg a sáb.
+Configuração em ⚙️ Configurações → Alertas de ponto. Conexão "Setor de RH" no DigiSAC
+(`rh_alerta_ponto_config.service_id`); URL e token são os segredos `COMPRAS_WA_*` (mesma conta do Compras).
+
+| O quê | Quando | Para quem |
+|---|---|---|
+| Lista de faltantes e atrasados | 08:00 (`horario`) | destinatários (Ana Maria) |
+| Pergunta "está tudo bem?" | `pergunta_atraso_min` (30) após a entrada prevista, por até 2 h; só a entrada | colaborador sem batida, 1 por dia |
+| Aviso de chegada (`avisar_chegada`) | chegou ou voltou do almoço com mais de 1 h de atraso | destinatários, 1 por período |
+
+- Respostas: `rh-wa-webhook` (segredo `rh_wa_webhook_secret` no cofre, na URL cadastrada no DigiSAC) grava em
+  `rh_wa_mensagens`; mídia no bucket privado `rh-wa-midia`. No RH, só admin lê (Dashboard e cadastro).
+- App de Produção ("Desfalques de hoje", ação `desfalques`, gestor/admin de lá): situação do dia e só as
+  respostas à pergunta automática. A gerente não tem login no RH, por decisão.
+- Lista e pergunta não saem com o relógio sem leitura recente. Feriados cadastrados só no navegador não chegam
+  à função; o automático não envia em dia sem nenhuma batida.
+- Mensagens para a gerência começam com `*Ponto de hoje*`: é assim que o webhook as ignora.
 - Mexeu no bloco `PONTOVIVO`: rode `node scripts/gerar-painel-alerta.mjs` e publique a função de novo.
-
-## WhatsApp do RH (conversas)
-
-- Conexão "Setor de RH" no DigiSAC (`rh_alerta_ponto_config.service_id`); URL e token são os segredos `COMPRAS_WA_*`.
-- `rh-wa-webhook` recebe as respostas (segredo `rh_wa_webhook_secret` no cofre, na URL cadastrada no DigiSAC).
-- Histórico em `rh_wa_mensagens` (só admin lê); mídia no bucket privado `rh-wa-midia`.
-- Pergunta automática liga em ⚙️ Configurações.
 
 ## Aprendizados
 
@@ -54,17 +60,18 @@ Em produção e funcionando (PRs #32, #34, #35).
 - **Supabase:** não usar `db push` (histórico remoto diferente do local); usar `supabase db query --linked`.
   A CLI não tem permissão para `secrets set`; o token do agente vale pelo hash em `ponto_agente_tokens`.
 
+- **Testar o webhook:** ele só grava números de colaboradores ativos ou que receberam "Enviar teste" nas
+  últimas 48 h. Mensagem de outro número responde 200 e não aparece (não é defeito).
+- **OneDrive:** uma escrita por script pode falhar com `Errno 22` (arquivo travado); conferir e repetir.
+- **Nomes divergentes:** decidido não casar por crachá (PR #39 fechado); a divergência serve de alerta para
+  corrigir no iPonto. A coluna `colaboradores.cracha_ponto` ficou no banco, sem uso.
+
 ## Pendências
 
+- [ ] Conferir em uso real (a partir de 09/12) a pergunta automática, o aviso de chegada e o quadro da Produção.
 - [ ] Trocar a senha de fábrica do relógio (depois: atualizar no iPonto e rodar o `INSTALAR.bat` de novo).
 - [ ] Reservar no roteador o IP do relógio.
 - [ ] Reimportar o CSV após as correções de nome (Marinete).
 - [ ] Conferir no iPonto a escala de quem aparece como "Sem escala".
 - [ ] Comparar batidas automáticas com o CSV por um ou dois meses antes de pensar em dispensar o CSV
       (o app precisaria tratar escalas, abonos e batidas esquecidas).
-
-## Chegada com atraso e quadro da Produção (08/12/2026)
-
-- A pergunta ao ausente sai `pergunta_atraso_min` (30) min após a entrada prevista, por até 2 h. Só a entrada; volta do almoço não pergunta.
-- `avisar_chegada`: quem chega (ou volta do almoço) com mais de 1 h de atraso gera um aviso aos destinatários, uma vez por período.
-- Ação `desfalques` (app de Produção, gestor/admin): faltas, atrasos, afastados e as respostas à pergunta do dia. O restante da conversa segue só para admins do RH.
