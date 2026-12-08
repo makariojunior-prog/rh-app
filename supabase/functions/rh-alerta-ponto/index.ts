@@ -51,7 +51,7 @@ async function painelDoDia(db: any, instante: Date) {
   const semBatida: any[] = []
   for (const emp of [...new Set((agentes ?? []).map((a: any) => a.empresa_id))] as string[]) {
     const [colabs, batidas, registros, atestados, ferias] = await Promise.all([
-      todas(() => db.from('colaboradores').select('id,nome,telefone,cpf,jornada,admissao,dispensado_ponto').eq('empresa_id', emp).eq('ativo', true).order('id')),
+      todas(() => db.from('colaboradores').select('id,nome,telefone,setor,cpf,jornada,admissao,dispensado_ponto').eq('empresa_id', emp).eq('ativo', true).order('id')),
       todas(() => db.from('batidas_ponto').select('cpf,pis,hora').eq('empresa_id', emp).eq('data', iso).order('id')),
       todas(() => db.from('registros_ponto').select('colaborador_nome,data,previsto_e1,previsto_s1,previsto_e2,previsto_s2').eq('empresa_id', emp).gte('data', desde).lt('data', iso).order('id')),
       todas(() => db.from('atestados').select('colaborador_nome,periodo').eq('empresa_id', emp).lte('inicio', iso).gte('fim', iso).order('id')),
@@ -70,14 +70,27 @@ async function painelDoDia(db: any, instante: Date) {
       const c = colabs.find(c => c.nome === l.nome)
       if (c) semBatida.push(c)
     }
-    if (linhas.length) empresas.push({ nome: NOMES[emp] ?? emp, linhas })
+    if (linhas.length) empresas.push({ nome: NOMES[emp] ?? emp, linhas: linhas.map((l: any) => ({ ...l, setor: colabs.find(c => c.nome === l.nome)?.setor ?? null })) })
   }
   return {
-    iso, min,
+    iso, min, empresas,
     texto: montarMensagem({ iso, hora, empresas }),
     confiavel: pvLeituraConfiavel(agentes, instante.getTime()),
     diaUtil: new Date(iso + 'T12:00:00').getDay() !== 0 && !feriadosSet.has(iso),
     batidasHoje, semBatida,
+  }
+}
+
+function desfalques(p: Awaited<ReturnType<typeof painelDoDia>>) {
+  const pessoas = p.empresas.flatMap(e => e.linhas)
+  const de = (status: string) => pessoas.filter((l: any) => l.status === status)
+  const curto = (l: any) => ({ nome: l.nome, setor: l.setor })
+  return {
+    data: p.iso, confiavel: p.confiavel,
+    // sem leitura recente do relógio não dá para afirmar que alguém faltou
+    faltantes: p.confiavel ? de('ausente').filter((l: any) => !l.semCpf).map((l: any) => ({ ...curto(l), entrada: l.previsto?.e1 ?? null })) : [],
+    atrasados: de('atrasado').map((l: any) => ({ ...curto(l), minutos: l.atrasoMin })),
+    afastados: [...de('atestado').map((l: any) => ({ ...curto(l), motivo: 'Atestado' })), ...de('ferias').map((l: any) => ({ ...curto(l), motivo: 'Férias' }))],
   }
 }
 
@@ -131,6 +144,10 @@ Deno.serve(async (req) => {
   const url = Deno.env.get('SUPABASE_URL')!
   const db: any = createClient(url, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!, { auth: { persistSession: false } })
 
+  let corpo: { acao?: string; numero?: string } = {}
+  try { corpo = await req.json() } catch { /* corpo vazio */ }
+  const acao = corpo.acao ?? ''
+
   const segredo = req.headers.get('x-cron-secret')
   let autorizado = false
   if (segredo) {
@@ -140,14 +157,18 @@ Deno.serve(async (req) => {
     const doUsuario: any = createClient(url, Deno.env.get('SUPABASE_ANON_KEY')!, {
       global: { headers: { Authorization: req.headers.get('Authorization') ?? '' } }, auth: { persistSession: false },
     })
+    // Quadro de desfalques do app de Produção: gestor de lá vê só nomes e situação, sem batidas nem conversas.
+    if (acao === 'desfalques') {
+      const { data: papel } = await doUsuario.rpc('producao_papel')
+      if (papel !== 'admin' && papel !== 'gestor') return resposta({ erro: 'Sem acesso.' }, 403)
+      try { return resposta(desfalques(await painelDoDia(db, new Date()))) }
+      catch (e) { console.error('desfalques', e); return resposta({ erro: 'Falha ao ler o ponto.' }, 500) }
+    }
     const { data } = await doUsuario.rpc('rh_is_admin')
     autorizado = data === true
   }
   if (!autorizado) return resposta({ erro: 'Só administradores podem usar o alerta de ponto.' }, 401)
 
-  let corpo: { acao?: string; numero?: string } = {}
-  try { corpo = await req.json() } catch { /* corpo vazio */ }
-  const acao = corpo.acao ?? ''
   if (!['previa', 'enviar', 'teste', 'conexoes', 'auto'].includes(acao)) return resposta({ erro: 'Pedido inválido.' }, 400)
 
   try {
