@@ -16,6 +16,9 @@ Em produção e funcionando (PRs #32, #34, #35).
 - O agente lê **direto do relógio**; não depende da coleta nem do iPonto aberto.
 - A **folha continua pelo CSV do iPonto**. A escala prevista também vem dele (últimas 6 semanas, mesmo dia
   da semana); sem importar CSV por mais de 6 semanas, o painel mostra "Sem escala".
+- Quem não bate ponto (gerência): cadastro do colaborador → "Dispensado de bater ponto" (`dispensado_ponto`).
+- Escala (CSV) casa com o cadastro **pelo nome**; batidas casam pelo CPF. Uma letra diferente no iPonto vira
+  "Sem escala" e também afeta a Folha.
 - Faltantes só são apontados com leitura do relógio de até 20 min e sem erro (`pvLeituraConfiavel`).
 - Atraso: mais de 10 min na entrada ou na volta do almoço (mesma regra da Folha); atraso com atestado não conta.
 
@@ -39,6 +42,7 @@ Em produção e funcionando (PRs #32, #34, #35).
 
 - [ ] Trocar a senha de fábrica do relógio (depois: atualizar no iPonto e rodar o `INSTALAR.bat` de novo).
 - [ ] Reservar no roteador o IP do relógio.
+- [ ] Corrigir no iPonto os nomes de Marinete ("FELIZ" → "FELIX") e Wellison ("DOS SANTOS" → "SANTOS").
 - [ ] Conferir no iPonto a escala de quem aparece como "Sem escala".
 - [ ] Comparar batidas automáticas com o CSV por um ou dois meses antes de pensar em dispensar o CSV
       (o app precisaria tratar escalas, abonos e batidas esquecidas).
