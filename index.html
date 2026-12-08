@@ -339,6 +339,7 @@
       else if(n===2 && e2!=null) r.situacao = o.ehHoje ? 'intervalo' : 'incompleto';
       else r.situacao='saiu';
       if(o.folga) return r; // trabalhou em folga/feriado: não há atraso a medir
+      if(o.ausencia==='atestado'||o.ausencia==='atestado_meio') return r; // atraso coberto por atestado
       var b1=pvMin(bat[0]);
       if(e1!=null && b1!=null && b1>e1+tol){ r.atrasoMin=b1-e1; r.atrasoTipo='entrada'; }
       if(e2!=null){
@@ -382,6 +383,12 @@
         naoIdentificadas:Object.keys(naoId).sort().map(function(id){ return {id:id, horas:naoId[id].slice().sort()}; }),
         resumo:resumo
       };
+    }
+    // A leitura do relógio está em dia? Sem isso, "não bateu" pode ser só o PC da fábrica desligado.
+    function pvLeituraConfiavel(agentes, agoraMs){
+      return (agentes||[]).length>0 && agentes.every(function(a){
+        return !a.ultimo_erro && !!a.ultimo_contato && agoraMs-new Date(a.ultimo_contato).getTime()<=20*60000;
+      });
     }
     // ===== PONTOVIVO:FIM =====
   </script>
@@ -1121,6 +1128,35 @@
         hoje.setHours(12, 0, 0, 0);
 
         const [ausencias, setAusencias] = React.useState({atestados:[],ferias:[],retornandoHoje:[]});
+        const [pontoHoje, setPontoHoje] = React.useState(null); // batidas do dia (relógio); null = sem ponto automático
+        React.useEffect(()=>{
+          setPontoHoje(null);
+          if(!empresaId) return;
+          let vivo = true;
+          const ler = () => {
+            const agora = new Date(), dia = toISO(agora);
+            carregarPontoDoDia(empresaId, dia)
+              .then(dados => { if(vivo) setPontoHoje(dados.agentes.length ? { dados, dia, agora } : null); })
+              .catch(err => console.error('ponto (dashboard) load error:', err));
+          };
+          ler();
+          const t = setInterval(ler, 120000);
+          return () => { vivo = false; clearInterval(t); };
+        },[empresaId]);
+        const relogio = React.useMemo(()=>{
+          if(!pontoHoje) return { ativo:false, confiavel:false, faltantes:[], atrasados:[] };
+          const { dados, dia, agora } = pontoHoje;
+          const linhas = montarPontoDoDia(dados, colabAPI, dia, agora).linhas;
+          const confiavel = pvLeituraConfiavel(dados.agentes, agora.getTime());
+          const comSetor = l => ({ ...l, setor: (colabAPI.find(c=>c.nome===l.nome)||{}).setor || '' });
+          return {
+            ativo:true, confiavel,
+            // sem leitura recente não dá para afirmar que alguém faltou
+            faltantes: confiavel ? linhas.filter(l=>l.status==='ausente'&&!l.semCpf).map(comSetor) : [],
+            atrasados: linhas.filter(l=>l.status==='atrasado').map(comSetor),
+          };
+        },[pontoHoje, colabAPI]);
+        const totalAusentes = ausencias.atestados.length + ausencias.ferias.length + relogio.faltantes.length;
         const [recrutInfo, setRecrutInfo] = React.useState({novos:0,entrevistas:[]});
         const [campanhasRecrut, setCampanhasRecrut] = React.useState([]);
         const [curriculosPorVaga, setCurriculosPorVaga] = React.useState([]); // [{nome,total,porDia:[7]}]
@@ -1359,7 +1395,7 @@
               <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(175px,1fr))",gap:12,marginBottom:20}}>
                 {[
                   { icon:"👥", valor:colabAPI.length, label:"Colaboradores ativos", cor:C.pri, bg:"var(--c-cream)" },
-                  { icon:"🏥", valor:(ausencias.atestados.length+ausencias.ferias.length), label:"Ausentes hoje", cor:ausencias.atestados.length+ausencias.ferias.length>0?C.danger:C.green, bg:ausencias.atestados.length+ausencias.ferias.length>0?"#FEF2F2":"#F0FDF4" },
+                  { icon:"🏥", valor:totalAusentes, label:"Ausentes hoje", cor:totalAusentes>0?C.danger:C.green, bg:totalAusentes>0?"#FEF2F2":"#F0FDF4" },
                   { icon:"📋", valor:experiencias.filter(e=>e.diff>=0&&e.diff<=7).length, label:"Experiências vencendo", cor:experiencias.filter(e=>e.diff>=0&&e.diff<=7).length>0?C.amber:C.green, bg:experiencias.filter(e=>e.diff>=0&&e.diff<=7).length>0?C.amberBg:"#F0FDF4" },
                   { icon:"📥", valor:curriculosPorDia.reduce((t,d)=>t+d.n,0), label:"Currículos novos (7 dias)", cor:C.green, bg:C.greenBg },
                   { icon:"📢", valor:kpis.ouvidoriaNovas, label:kpis.ouvidoriaNovas>0?`Ouvidoria (${kpis.ouvidoriaNovas===1?'nova':'novas'}) →`:"Ouvidoria (em dia) →", cor:kpis.ouvidoriaNovas>0?C.danger:C.green, bg:kpis.ouvidoriaNovas>0?"#FEF2F2":"#F0FDF4", destino:"ouvidoria", destaque:kpis.ouvidoriaNovas>0 },
@@ -1411,9 +1447,34 @@
                 <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:12}}>
                   <div style={s.cardTitle}>🚨 Ausências</div>
                   <span style={{fontSize:12,color:C.muted}}>
+                    {relogio.ativo&&<>{relogio.confiavel?relogio.faltantes.length:'?'} falta{relogio.faltantes.length!==1?"s":""} · {relogio.atrasados.length} atraso{relogio.atrasados.length!==1?"s":""} · </>}
                     {ausencias.atestados.length} atestado{ausencias.atestados.length!==1?"s":""} · {ausencias.ferias.length} féria{ausencias.ferias.length!==1?"s":""}
                   </span>
                 </div>
+                {relogio.ativo&&!relogio.confiavel&&(
+                  <div style={{background:"#FFFBEB",border:"1px solid #FDE68A",borderRadius:9,padding:"8px 12px",marginBottom:12,fontSize:12,color:"#92400E"}}>
+                    ⚠️ Sem leitura recente do relógio: as faltas de hoje não podem ser conferidas agora.
+                  </div>
+                )}
+                {[
+                  { titulo:"🔴 Faltantes hoje (sem batida)", lista:relogio.faltantes, cor:"#991B1B", bg:"#FEF2F2", borda:"#FECACA",
+                    detalhe:l=>l.previsto?`entrada prevista ${l.previsto.e1}`:'' },
+                  { titulo:"🟠 Atrasos hoje", lista:relogio.atrasados, cor:"#92400E", bg:"#FFFBEB", borda:"#FDE68A",
+                    detalhe:l=>`${l.atrasoTipo==='entrada'?`chegou ${l.batidas[0]}`:l.atrasoTipo==='almoco'?`voltou do almoço ${l.batidas[2]}`:'ainda no almoço'} · +${l.atrasoMin} min` },
+                ].filter(g=>g.lista.length>0).map(g=>(
+                  <div key={g.titulo} style={{marginBottom:14}}>
+                    <div style={{fontSize:11,fontWeight:700,color:g.cor,textTransform:"uppercase",letterSpacing:"0.05em",marginBottom:8}}>{g.titulo}</div>
+                    <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(180px,1fr))",gap:8}}>
+                      {g.lista.map(l=>(
+                        <div key={l.nome} style={{background:g.bg,border:`1.5px solid ${g.borda}`,borderRadius:9,padding:"10px 13px"}}>
+                          <div style={{fontWeight:700,color:C.pri,fontSize:13}}>{l.nome}</div>
+                          {l.setor&&<div style={{fontSize:10,color:C.muted}}>{l.setor}</div>}
+                          <div style={{fontSize:11,color:g.cor,marginTop:4}}>{g.detalhe(l)}</div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ))}
                 {ausencias.retornandoHoje.length>0&&(
                   <div style={{marginBottom:14}}>
                     <div style={{fontSize:11,fontWeight:800,color:C.green,textTransform:"uppercase",letterSpacing:"0.06em",marginBottom:8}}>🔔 Retorno esperado HOJE — confirmar presença!</div>
@@ -1465,7 +1526,7 @@
                     </div>
                   </div>
                 )}
-                {ausencias.atestados.length===0&&ausencias.ferias.length===0&&ausencias.retornandoHoje.length===0&&(
+                {totalAusentes===0&&relogio.atrasados.length===0&&ausencias.retornandoHoje.length===0&&(
                   <div style={{color:C.muted,fontSize:13,textAlign:"center",padding:"18px 0"}}>Nenhuma ausência registrada hoje.</div>
                 )}
               </div>
@@ -10755,6 +10816,42 @@
         };
       }
 
+      // Dados do ponto de um dia (usado pelo 📡 Hoje e pelo card de Ausências do Dashboard).
+      async function carregarPontoDoDia(empresaId, dia) {
+        const d0 = new Date(dia + 'T12:00:00'); d0.setDate(d0.getDate() - 42);
+        const desde = toISO(d0);
+        const registros = [];
+        for (let from = 0; ; from += 1000) { // escala prevista: últimas 6 semanas do CSV do iPonto
+          const { data, error } = await _supa.from('registros_ponto')
+            .select('colaborador_nome,data,previsto_e1,previsto_s1,previsto_e2,previsto_s2')
+            .eq('empresa_id', empresaId).gte('data', desde).lt('data', dia).order('id').range(from, from + 999);
+          if (error) throw error;
+          registros.push(...(data || []));
+          if (!data || data.length < 1000) break;
+        }
+        const [bat, ag, mapaAt, mapaFe] = await Promise.all([
+          _supa.from('batidas_ponto').select('cpf,pis,hora,data_hora').eq('empresa_id', empresaId).eq('data', dia).order('data_hora'),
+          _supa.from('ponto_agentes').select('*').eq('empresa_id', empresaId),
+          carregarMapaAtestados(empresaId, dia, dia).catch(() => ({})),
+          carregarMapaFerias(empresaId, dia, dia).catch(() => ({})),
+        ]);
+        if (bat.error) throw bat.error;
+        const aus = {};
+        Object.entries(mapaFe).forEach(([k, v]) => { aus[k] = { ...v }; });
+        Object.entries(mapaAt).forEach(([k, v]) => { aus[k] = { ...(aus[k] || {}), ...v }; });
+        return { batidas: bat.data || [], registros, agentes: ag.data || [], aus };
+      }
+
+      function montarPontoDoDia(dados, colabAPI, dia, agora) {
+        let fer = []; try { fer = JSON.parse(localStorage.getItem('rh_feriados') || '[]'); } catch (e) {}
+        const feriadosSet = new Set([...fer, ...Object.keys(calcularFeriadosBR(Number(dia.slice(0, 4))))]);
+        return pvMontarPainel({
+          iso: dia, ehHoje: dia === toISO(agora), agoraMin: agora.getHours() * 60 + agora.getMinutes(),
+          colabs: (colabAPI || []).filter(c => !c.admissao || c.admissao <= dia),
+          batidas: dados.batidas, escalas: pvEscalaPorColab(dados.registros), ausencias: dados.aus, feriadosSet,
+        });
+      }
+
       // ─── 📡 Hoje: situação do dia a partir das batidas automáticas (agente-ponto) ──────────
       function PontoAoVivo({ colabAPI, empresaId }) {
         const isoHoje = () => toISO(new Date());
@@ -10769,28 +10866,7 @@
           if (!empresaId) return;
           setLoading(true); setErro(null);
           try {
-            const d0 = new Date(dia + 'T12:00:00'); d0.setDate(d0.getDate() - 42);
-            const desde = toISO(d0);
-            const registros = [];
-            for (let from = 0; ; from += 1000) { // escala prevista: últimas 6 semanas do CSV do iPonto
-              const { data, error } = await _supa.from('registros_ponto')
-                .select('colaborador_nome,data,previsto_e1,previsto_s1,previsto_e2,previsto_s2')
-                .eq('empresa_id', empresaId).gte('data', desde).lt('data', dia).order('id').range(from, from + 999);
-              if (error) throw error;
-              registros.push(...(data || []));
-              if (!data || data.length < 1000) break;
-            }
-            const [bat, ag, mapaAt, mapaFe] = await Promise.all([
-              _supa.from('batidas_ponto').select('cpf,pis,hora,data_hora').eq('empresa_id', empresaId).eq('data', dia).order('data_hora'),
-              _supa.from('ponto_agentes').select('*').eq('empresa_id', empresaId),
-              carregarMapaAtestados(empresaId, dia, dia).catch(() => ({})),
-              carregarMapaFerias(empresaId, dia, dia).catch(() => ({})),
-            ]);
-            if (bat.error) throw bat.error;
-            const aus = {};
-            Object.entries(mapaFe).forEach(([k, v]) => { aus[k] = { ...v }; });
-            Object.entries(mapaAt).forEach(([k, v]) => { aus[k] = { ...(aus[k] || {}), ...v }; });
-            setDados({ batidas: bat.data || [], registros, agentes: ag.data || [], aus });
+            setDados(await carregarPontoDoDia(empresaId, dia));
           } catch (e) {
             setErro(/batidas_ponto|ponto_agentes/.test(e.message || '') ? 'As tabelas do ponto automático ainda não foram criadas no banco (migration rh_batidas_ponto).' : (e.message || String(e)));
           }
@@ -10807,13 +10883,7 @@
 
         const ehHoje = dia === isoHoje();
         const painel = React.useMemo(() => {
-          let fer = []; try { fer = JSON.parse(localStorage.getItem('rh_feriados') || '[]'); } catch (e) {}
-          const feriadosSet = new Set([...fer, ...Object.keys(calcularFeriadosBR(Number(dia.slice(0, 4))))]);
-          return pvMontarPainel({
-            iso: dia, ehHoje, agoraMin: agora.getHours() * 60 + agora.getMinutes(),
-            colabs: (colabAPI || []).filter(c => !c.admissao || c.admissao <= dia),
-            batidas: dados.batidas, escalas: pvEscalaPorColab(dados.registros), ausencias: dados.aus, feriadosSet,
-          });
+          return montarPontoDoDia(dados, colabAPI, dia, agora);
         }, [dados, colabAPI, dia, ehHoje, agora]);
 
         const ST = {
