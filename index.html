@@ -13973,7 +13973,7 @@
 
         async function carregar() {
           const [c, d, e] = await Promise.all([
-            _supa.from('rh_alerta_ponto_config').select('envio_automatico,horario,pergunta_ativa,pergunta_horario,pergunta_texto').eq('id', true).single(),
+            _supa.from('rh_alerta_ponto_config').select('envio_automatico,horario,pergunta_ativa,pergunta_atraso_min,pergunta_texto,avisar_chegada').eq('id', true).single(),
             _supa.from('rh_alerta_ponto_destinatarios').select('*').order('criado_em'),
             _supa.from('rh_alerta_ponto_envios').select('*').order('id', { ascending: false }).limit(5),
           ]);
@@ -14035,6 +14035,10 @@
                     onBlur={e=>{ if(e.target.value && e.target.value!==dados.config.horario.slice(0,5)) salvarConfig({horario:e.target.value}); }}/>
                 </label>
               </div>
+              <label style={{display:'flex',gap:6,alignItems:'center',fontSize:13,cursor:'pointer',marginBottom:10}}>
+                <input type="checkbox" checked={dados.config.avisar_chegada} onChange={e=>salvarConfig({avisar_chegada:e.target.checked})}/>
+                Avisar quando chegar quem estava com mais de 1 hora de atraso
+              </label>
               {dados.destinos.map(d => (
                 <div key={d.id} style={{display:'flex',gap:10,alignItems:'center',padding:'6px 0',borderBottom:'1px solid '+C.border,fontSize:13}}>
                   <input type="checkbox" checked={d.ativo} title="Recebe os alertas" onChange={e=>gravar(_supa.from('rh_alerta_ponto_destinatarios').update({ativo:e.target.checked}).eq('id',d.id))}/>
@@ -14063,14 +14067,14 @@
                     Enviar automaticamente (segunda a sábado)
                   </label>
                   <label style={{display:'flex',gap:6,alignItems:'center',fontSize:13}}>
-                    às
-                    <input type="time" style={{...s.input,width:130}} defaultValue={dados.config.pergunta_horario.slice(0,5)}
-                      onBlur={e=>{ if(e.target.value && e.target.value!==dados.config.pergunta_horario.slice(0,5)) salvarConfig({pergunta_horario:e.target.value}); }}/>
+                    <input type="number" min={15} max={240} style={{...s.input,width:80}} defaultValue={dados.config.pergunta_atraso_min}
+                      onBlur={e=>{ const v=Number(e.target.value); if(v>=15 && v<=240 && v!==dados.config.pergunta_atraso_min) salvarConfig({pergunta_atraso_min:v}); }}/>
+                    minutos depois do horário de entrada
                   </label>
                 </div>
                 <textarea style={{...s.input,width:'100%',minHeight:80,fontFamily:'inherit'}} maxLength={1000}
                   value={modelo===null?dados.config.pergunta_texto:modelo} onChange={e=>setModelo(e.target.value)}/>
-                <div style={{fontSize:11,color:C.muted,margin:'4px 0 8px'}}>{'{nome}'} é trocado pelo primeiro nome do colaborador.</div>
+                <div style={{fontSize:11,color:C.muted,margin:'4px 0 8px'}}>{'{nome}'} é trocado pelo primeiro nome do colaborador e {'{saudacao}'} por Bom dia, Boa tarde ou Boa noite.</div>
                 <div style={{display:'flex',gap:8,flexWrap:'wrap',alignItems:'center'}}>
                   <button style={s.btn} disabled={modelo===null||!modelo.trim()} onClick={async()=>{ if(await salvarConfig({pergunta_texto:modelo.trim()})){ setModelo(null); setMsg('Mensagem salva ✓'); } }}>💾 Salvar mensagem</button>
                   <input style={{...s.input,width:180}} placeholder="Número para teste" value={teste} onChange={e=>setTeste(e.target.value)}/>

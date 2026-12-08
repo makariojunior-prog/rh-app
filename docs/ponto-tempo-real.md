@@ -62,3 +62,9 @@ Em produção e funcionando (PRs #32, #34, #35).
 - [ ] Conferir no iPonto a escala de quem aparece como "Sem escala".
 - [ ] Comparar batidas automáticas com o CSV por um ou dois meses antes de pensar em dispensar o CSV
       (o app precisaria tratar escalas, abonos e batidas esquecidas).
+
+## Chegada com atraso e quadro da Produção (08/12/2026)
+
+- A pergunta ao ausente sai `pergunta_atraso_min` (30) min após a entrada prevista, por até 2 h. Só a entrada; volta do almoço não pergunta.
+- `avisar_chegada`: quem chega (ou volta do almoço) com mais de 1 h de atraso gera um aviso aos destinatários, uma vez por período.
+- Ação `desfalques` (app de Produção, gestor/admin): faltas, atrasos, afastados e as respostas à pergunta do dia. O restante da conversa segue só para admins do RH.

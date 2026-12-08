@@ -59,9 +59,37 @@ export function chaveTelefone(numero) {
   return n ? n.slice(2, 4) + n.slice(-8) : null;
 }
 
-// Texto da pergunta ao colaborador; {nome} vira o primeiro nome.
-export function montarPergunta(modelo, nomeCompleto) {
+const minutos = h => { const [a, b] = String(h || '').split(':').map(Number); return a * 60 + b; };
+
+// A pergunta sai `atraso` min depois da entrada prevista; passadas mais 2 h, não sai mais.
+export function horaDePerguntar(entrada, atraso, agoraMin) {
+  const alvo = minutos(entrada) + atraso;
+  return agoraMin >= alvo && agoraMin < alvo + 120;
+}
+
+// Chegadas com mais de 1 h de atraso (entrada ou volta do almoço) registradas nas últimas 2 h.
+export function chegadasAtrasadas(linha, agoraMin) {
+  if (linha.status !== 'atrasado' || !linha.previsto) return [];
+  return [['entrada', linha.batidas[0], linha.previsto.e1], ['almoco', linha.batidas[2], linha.previsto.e2]]
+    .map(([tipo, hora, previsto]) => ({ tipo, hora, previsto, atraso: minutos(hora) - minutos(previsto) }))
+    .filter(c => c.atraso > 60 && agoraMin - minutos(c.hora) <= 120);
+}
+
+// Começa com "*Ponto de hoje*" para o webhook não guardar como conversa.
+export function montarChegada({ nome, setor, tipo, hora, previsto, atraso, justificativa }) {
+  const h = Math.floor(atraso / 60), m = String(atraso % 60).padStart(2, '0');
+  return [
+    '*Ponto de hoje* — chegada com atraso',
+    `🟢 ${nome}${setor ? ` (${setor})` : ''} ${tipo === 'almoco' ? 'voltou do almoço' : 'chegou'} às ${hora.slice(0, 5)}.`,
+    `Previsto ${previsto.slice(0, 5)}, atraso de ${h}h${m}.`,
+    ...(justificativa ? [`Justificativa: ${justificativa}`] : []),
+  ].join('\n');
+}
+
+// Texto da pergunta ao colaborador; {nome} vira o primeiro nome e {saudacao} segue a hora.
+export function montarPergunta(modelo, nomeCompleto, agoraMin = 480) {
+  const saudacao = agoraMin < 720 ? 'Bom dia' : agoraMin < 1080 ? 'Boa tarde' : 'Boa noite';
   const p = String(nomeCompleto || '').trim().split(/\s+/)[0] || '';
   const nome = p.charAt(0).toUpperCase() + p.slice(1).toLowerCase();
-  return String(modelo).replace(/\{nome\}/g, nome);
+  return String(modelo).replace(/\{nome\}/g, nome).replace(/\{saudacao\}/g, saudacao);
 }
