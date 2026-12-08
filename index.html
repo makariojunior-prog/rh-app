@@ -14195,6 +14195,7 @@
       const [qrEmpresa,setQrEmpresa]=useState('Lumar Alimentos · Cantina em Casa');
       const [qrMatriz,setQrMatriz]=useState(null);
       const [qrErro,setQrErro]=useState(null);
+      const [qrTentativa,setQrTentativa]=useState(0);
       const cartazRef=React.useRef(null);
       const hoje=new Date();
       const [mesRel,setMesRel]=useState(`${hoje.getFullYear()}-${String(hoje.getMonth()+1).padStart(2,'0')}`);
@@ -14364,12 +14365,13 @@
         setQrErro(null);
         carregarQRCode().then(f=>{ if(vivo) setQrMatriz(ouvidoriaQrMatriz(f,url)); }).catch(e=>{ if(vivo) setQrErro(e.message); });
         return ()=>{ vivo=false; };
-      },[aba,qrUrl]);
+      },[aba,qrUrl,qrTentativa]);
       useEffect(()=>{
         if(aba!=='qrcode'||!qrMatriz||!cartazRef.current) return;
         const cv=cartazRef.current; cv.width=2480; cv.height=3508;
         desenharCartazOuvidoria(cv.getContext('2d'),2480,3508,qrMatriz,{url:qrUrl.trim(),empresa:qrEmpresa.trim()||undefined});
       },[aba,qrMatriz,qrEmpresa,qrUrl]);
+      const atualizarCartaz=()=>{ setQrErro(null); setQrTentativa(t=>t+1); };
       const baixarBlob=(blob,nome)=>{ const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download=nome; document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(a.href),3000); };
       const baixarCartazPng=()=>{ cartazRef.current.toBlob(b=>baixarBlob(b,'cartaz-ouvidoria-A4.png'),'image/png'); };
       const baixarCartazPdf=async()=>{
@@ -14411,7 +14413,7 @@
               <div style={{fontSize:20,fontWeight:800,color:C.pri}}>📢 Ouvidoria & Canal NR-1</div>
               <div style={{fontSize:12,color:C.muted}}>Denúncias, riscos psicossociais (NR-1 / PGR) e CIPA (Lei 14.457). Formulário e acompanhamento anônimo: <b>/ouvidoria</b></div>
             </div>
-            <button style={s.btnOutline} onClick={carregar}>🔄 Atualizar</button>
+            <button style={s.btnOutline} onClick={aba==='qrcode'?atualizarCartaz:carregar}>🔄 Atualizar</button>
           </div>
           <div style={{display:'flex',gap:8,marginBottom:14,flexWrap:'wrap'}}>
             {[['caixa',`📥 Caixa de entrada${qtdNovas?` (${qtdNovas} nova${qtdNovas>1?'s':''})`:''}${qtdAtrasadas?` · ⚠️ ${qtdAtrasadas} atrasada${qtdAtrasadas>1?'s':''}`:''}`],['relatorio','📊 Relatório mensal / NR-1'],['qrcode','📲 QR Code / Cartaz']].map(([k,l])=>(
