@@ -12,7 +12,7 @@
 param([switch]$Teste)
 
 $ErrorActionPreference = 'Stop'
-$VERSAO = '1.0.0'
+$VERSAO = '1.1.0'
 $Pasta = Split-Path -Parent $MyInvocation.MyCommand.Path
 $PastaLogs = Join-Path $Pasta 'logs'
 New-Item -ItemType Directory -Force -Path $PastaLogs | Out-Null
@@ -36,22 +36,30 @@ function Abrir([string]$cifrado) {
   return [Text.Encoding]::UTF8.GetString($claro)
 }
 
-# Relógio usa HTTPS com certificado próprio (autoassinado): aceita só para o endereço do relógio.
-[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.SecurityProtocolType]::Tls11 -bor [Net.SecurityProtocolType]::Tls
-if (-not ('PontoCertPolicy' -as [type])) {
-  Add-Type @"
-using System.Net; using System.Net.Security; using System.Security.Cryptography.X509Certificates;
-public static class PontoCertPolicy {
-  public static string Host = "";
-  public static void Ativar() {
-    ServicePointManager.ServerCertificateValidationCallback = delegate(object s, X509Certificate c, X509Chain ch, SslPolicyErrors e) {
-      if (e == SslPolicyErrors.None) return true;
-      var req = s as HttpWebRequest;
-      return req != null && Host != "" && req.RequestUri.Host == Host;
-    };
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+
+# O iDClass responde de um jeito que o .NET/PowerShell rejeita ("violação de protocolo"), mas o curl
+# que vem no Windows aceita. -k: o certificado do relógio é próprio (só a conversa com o relógio usa isto).
+$Curl = Join-Path $env:SystemRoot 'System32\curl.exe'
+function Chamar-Relogio([string]$url, [string]$json, [int]$segundos, [string]$pastaTmp) {
+  if (-not (Test-Path $Curl)) { throw 'curl.exe não encontrado neste Windows.' }
+  $id = [guid]::NewGuid().ToString('N')
+  $ent = Join-Path $pastaTmp "$id.req"; $sai = Join-Path $pastaTmp "$id.res"; $err = Join-Path $pastaTmp "$id.err"
+  $eap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+  try {
+    [IO.File]::WriteAllText($ent, $json, (New-Object Text.UTF8Encoding($false)))
+    $status = & $Curl -k -s -S -m $segundos -H 'Content-Type: application/json' -H 'Expect:' --data-binary "@$ent" -o $sai -w '%{http_code}' $url 2> $err
+    $codigo = $LASTEXITCODE
+    # Atribuição direta: um "$x = if (...) {...}" transforma byte[] vazio em $null
+    $bytes = New-Object byte[] 0
+    if (Test-Path $sai) { $bytes = [IO.File]::ReadAllBytes($sai) }
+    $falha = if ($codigo -ne 0) { ((Get-Content $err -ErrorAction SilentlyContinue) -join ' ').Trim() } else { '' }
+    return [pscustomobject]@{ Status = [int]("0$status"); Bytes = $bytes; Falha = $falha }
   }
-}
-"@
+  finally {
+    Remove-Item $ent, $sai, $err -Force -ErrorAction SilentlyContinue
+    $ErrorActionPreference = $eap
+  }
 }
 
 $cfg = Get-Content (Join-Path $Pasta 'config.json') -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -64,9 +72,6 @@ $EmpresaId = $cfg.EmpresaId
 $Rep = $cfg.Rep
 $Modo671 = [bool]$cfg.Modo671
 $BackfillDias = if ($cfg.BackfillDias) { [int]$cfg.BackfillDias } else { 40 }
-
-[PontoCertPolicy]::Host = ([Uri]$RelogioUrl).Host
-[PontoCertPolicy]::Ativar()
 
 function Json([object]$obj) { return ($obj | ConvertTo-Json -Compress -Depth 5) }
 # A vírgula impede o PowerShell de "desenrolar" o byte[] em object[] (o corpo sairia como "123 34 ...").
@@ -81,13 +86,16 @@ function Ingest([hashtable]$corpo) {
     -Body (Utf8 (Json $corpo))
 }
 
-function Relogio([string]$caminho, [object]$corpo, [string]$sessao) {
+function Relogio([string]$caminho, [object]$corpo, [string]$sessao, [string]$extra) {
   $uri = "$RelogioUrl/$caminho"
-  if ($sessao) { $uri += "?session=$sessao" }
-  $resp = Invoke-WebRequest -UseBasicParsing -Method Post -Uri $uri -TimeoutSec 60 `
-    -ContentType 'application/json' -Body (Utf8 (Json $corpo))
-  if ($resp.Content -is [byte[]]) { return [Text.Encoding]::GetEncoding(28591).GetString($resp.Content) }
-  return [string]$resp.Content
+  if ($sessao) { $uri += "?session=$sessao$extra" }
+  $r = Chamar-Relogio $uri (Json $corpo) 60 $Pasta
+  $texto = [Text.Encoding]::GetEncoding(28591).GetString($r.Bytes)
+  if ($r.Status -ne 200) {
+    $trecho = $texto.Substring(0, [Math]::Min(200, $texto.Length))
+    throw "Relógio: $caminho respondeu $($r.Status). $($r.Falha) $trecho"
+  }
+  return $texto
 }
 
 $sessao = $null
@@ -109,8 +117,10 @@ try {
     $d = (Get-Date).AddDays(-$BackfillDias)
     $pedido = @{ initial_date = @{ day = $d.Day; month = $d.Month; year = $d.Year } }
   }
-  if ($Modo671) { $pedido.mode = '671' }
-  $afd = Relogio 'get_afd.fcgi' $pedido $sessao
+  $extra = ''
+  if ($Modo671) { $pedido.mode = '671'; $extra = '&mode=671' }
+  $afd = Relogio 'get_afd.fcgi' $pedido $sessao $extra
+  if ($afd.TrimStart().StartsWith('{')) { throw "Relógio não entregou o AFD: $($afd.Substring(0, [Math]::Min(200, $afd.Length)))" }
 
   $linhas = @($afd -split "`r?`n" | Where-Object { $_ -match '^\d{9}[37]' -and $_.Substring(0, 9) -ne '000000000' })
   if ($Teste) {
