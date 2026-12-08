@@ -1,0 +1,44 @@
+# Ponto em tempo real: estado, aprendizados e pendências
+
+Atualizado em 08/12/2026. Instalação e manutenção do agente: `agente-ponto/LEIA-ME.md`.
+
+## Estado
+
+Em produção e funcionando (PRs #32, #34, #35).
+
+- Agente instalado no PC do iPonto, na fábrica (`DESKTOP-RURVRP0`), tarefa "RH - Agente do Ponto" a cada 5 min.
+- Relógio Control iD iDClass 671 em `192.168.15.199:443`, rede `VIVOFIBRA-LUMAR` (PC em `192.168.15.19`).
+- Primeiro envio: 3.784 marcações (desde 28/10). Todos os colaboradores ativos tinham CPF no cadastro.
+- App: Banco de Ponto → 📡 Hoje, e card 🚨 Ausências do Dashboard (faltantes e atrasos).
+
+## Como os dados fluem
+
+- O agente lê **direto do relógio**; não depende da coleta nem do iPonto aberto.
+- A **folha continua pelo CSV do iPonto**. A escala prevista também vem dele (últimas 6 semanas, mesmo dia
+  da semana); sem importar CSV por mais de 6 semanas, o painel mostra "Sem escala".
+- Faltantes só são apontados com leitura do relógio de até 20 min e sem erro (`pvLeituraConfiavel`).
+- Atraso: mais de 10 min na entrada ou na volta do almoço (mesma regra da Folha); atraso com atestado não conta.
+
+## Aprendizados
+
+- **iDClass x PowerShell:** o .NET rejeita as respostas do relógio ("violação de protocolo.
+  Section=ResponseStatusLine"). Só o `curl.exe` do Windows funciona. A porta 80 só redireciona para a 443.
+- **PowerShell 5.1:** `byte[]` devolvido por função ou por `$x = if (...)` é "desenrolado" (vazio vira `$null`).
+- **Teste com relógio simulado não basta:** os dois problemas só apareceram no aparelho. Para diagnosticar
+  de longe, use o `DIAGNOSTICAR.bat`, que grava `DIAGNOSTICO.txt` na pasta do Drive.
+- **Suporte remoto à fábrica:** pasta sincronizada do Google Drive (`G:\Meu Drive\Dados\Ponto` lá,
+  `J:\My Drive\Dados\Ponto` no escritório) para enviar o pacote e ler os resultados.
+- **Aba "Integração" do iPonto** não exporta batidas (só colaboradores e escalas/e-Social); "Exportar
+  Batidas" é só FTP, até 4x por dia. Por isso a leitura é direta no relógio.
+- **"Hab. comunicação pela Internet"** (cadastro do terminal) serve para o iPonto buscar o relógio de fora,
+  não para o relógio enviar dados. Manter desmarcado: exigiria abrir porta no roteador.
+- **Supabase:** não usar `db push` (histórico remoto diferente do local); usar `supabase db query --linked`.
+  A CLI não tem permissão para `secrets set`; o token do agente vale pelo hash em `ponto_agente_tokens`.
+
+## Pendências
+
+- [ ] Trocar a senha de fábrica do relógio (depois: atualizar no iPonto e rodar o `INSTALAR.bat` de novo).
+- [ ] Reservar no roteador o IP do relógio.
+- [ ] Conferir no iPonto a escala de quem aparece como "Sem escala".
+- [ ] Comparar batidas automáticas com o CSV por um ou dois meses antes de pensar em dispensar o CSV
+      (o app precisaria tratar escalas, abonos e batidas esquecidas).
