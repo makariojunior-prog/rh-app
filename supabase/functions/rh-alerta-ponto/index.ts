@@ -6,7 +6,7 @@
  */
 import { createClient } from 'npm:@supabase/supabase-js@2'
 import { calcularFeriadosBR, pvCpf, pvEscalaPorColab, pvLeituraConfiavel, pvMontarPainel, pvNorm } from './painel.js'
-import { agoraLocal, montarMensagem, montarPergunta, naJanela, numeroParaEnvio } from './mensagem.js'
+import { agoraLocal, chegadasAtrasadas, horaDePerguntar, montarChegada, montarMensagem, montarPergunta, naJanela, numeroParaEnvio } from './mensagem.js'
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -68,9 +68,9 @@ async function painelDoDia(db: any, instante: Date) {
     for (const l of linhas) {
       if (l.status !== 'ausente' || l.semCpf) continue
       const c = colabs.find(c => c.nome === l.nome)
-      if (c) semBatida.push(c)
+      if (c) semBatida.push({ ...c, entrada: l.previsto.e1 })
     }
-    if (linhas.length) empresas.push({ nome: NOMES[emp] ?? emp, linhas: linhas.map((l: any) => ({ ...l, setor: colabs.find(c => c.nome === l.nome)?.setor ?? null })) })
+    if (linhas.length) empresas.push({ nome: NOMES[emp] ?? emp, linhas: linhas.map((l: any) => { const c = colabs.find(c => c.nome === l.nome); return { ...l, id: c?.id ?? null, setor: c?.setor ?? null } }) })
   }
   return {
     iso, min, empresas,
@@ -81,10 +81,37 @@ async function painelDoDia(db: any, instante: Date) {
   }
 }
 
-function desfalques(p: Awaited<ReturnType<typeof painelDoDia>>) {
+/** Respostas de hoje à pergunta automática, por colaborador (o resto da conversa não sai do RH). */
+async function justificativas(db: any, iso: string) {
+  const { data, error } = await db.from('rh_wa_mensagens')
+    .select('colaborador_id,direcao,origem,status,tipo,texto,arquivo_path').eq('data', iso).not('colaborador_id', 'is', null).order('id')
+  if (error) throw new Error(error.message)
+  const perguntados = new Set<string>()
+  const mapa: Record<string, { texto: string; arquivo: string | null }[]> = {}
+  for (const m of data ?? []) {
+    if (m.origem === 'pergunta' && m.status === 'ok') perguntados.add(m.colaborador_id)
+    else if (m.direcao === 'recebida' && perguntados.has(m.colaborador_id)) {
+      const rotulo = m.tipo === 'audio' ? '🎤 Áudio' : m.tipo === 'imagem' ? '🖼️ Imagem' : m.tipo === 'documento' ? '📄 Documento' : ''
+      ;(mapa[m.colaborador_id] ??= []).push({ texto: m.texto || rotulo, arquivo: m.arquivo_path })
+    }
+  }
+  return mapa
+}
+
+async function desfalques(db: any, p: Awaited<ReturnType<typeof painelDoDia>>) {
   const pessoas = p.empresas.flatMap(e => e.linhas)
   const de = (status: string) => pessoas.filter((l: any) => l.status === status)
-  const curto = (l: any) => ({ nome: l.nome, setor: l.setor })
+  const respostas = await justificativas(db, p.iso)
+  const links: Record<string, string> = {}
+  const caminhos = Object.values(respostas).flat().map(r => r.arquivo).filter(Boolean) as string[]
+  if (caminhos.length) {
+    const { data } = await db.storage.from('rh-wa-midia').createSignedUrls(caminhos, 3600)
+    for (const s of data ?? []) if (s.signedUrl) links[s.path] = s.signedUrl
+  }
+  const curto = (l: any) => ({
+    nome: l.nome, setor: l.setor,
+    respostas: (respostas[l.id] ?? []).map(r => ({ texto: r.texto, link: r.arquivo ? links[r.arquivo] ?? null : null })),
+  })
   return {
     data: p.iso, confiavel: p.confiavel,
     // sem leitura recente do relógio não dá para afirmar que alguém faltou
@@ -124,16 +151,43 @@ async function perguntar(db: any, wa: Wa, p: { colaborador_id: string | null; no
   return r
 }
 
-async function perguntarAosAusentes(db: any, wa: Wa, modelo: string, iso: string, ausentes: any[]) {
+async function perguntarAosAusentes(db: any, wa: Wa, config: any, iso: string, agoraMin: number, ausentes: any[]) {
   let enviadas = 0
   for (const c of ausentes) {
+    if (!horaDePerguntar(c.entrada, config.pergunta_atraso_min, agoraMin)) continue
     const numero = numeroParaEnvio(c.telefone)
     if (!numero) continue
     const { data: hoje } = await db.from('rh_wa_mensagens').select('status')
       .eq('colaborador_id', c.id).eq('data', iso).eq('origem', 'pergunta')
     if ((hoje ?? []).some((m: any) => m.status !== 'erro') || (hoje ?? []).length >= 3) continue
-    const r = await perguntar(db, wa, { colaborador_id: c.id, nome: c.nome, numero, texto: montarPergunta(modelo, c.nome), data: iso, origem: 'pergunta' })
+    const r = await perguntar(db, wa, { colaborador_id: c.id, nome: c.nome, numero, texto: montarPergunta(config.pergunta_texto, c.nome, agoraMin), data: iso, origem: 'pergunta' })
     if (r && !r.erro) enviadas++
+  }
+  return enviadas
+}
+
+/** Avisa a gerência quando chega quem estava com mais de 1 h de atraso. */
+async function avisarChegadas(db: any, wa: Wa, p: Awaited<ReturnType<typeof painelDoDia>>) {
+  const chegadas = p.empresas.flatMap(e => e.linhas).flatMap((l: any) => chegadasAtrasadas(l, p.min).map(c => ({ ...c, l })))
+  if (!chegadas.length) return 0
+  const { data: destinos, error } = await db.from('rh_alerta_ponto_destinatarios').select('nome,numero').eq('ativo', true)
+  if (error) throw new Error(error.message)
+  const respostas = await justificativas(db, p.iso)
+  let enviadas = 0
+  for (const c of chegadas) {
+    const ref = `${c.l.id}:${c.tipo}`
+    const texto = montarChegada({ ...c, nome: c.l.nome, setor: c.l.setor, justificativa: (respostas[c.l.id] ?? []).map(r => r.texto).join(' / ') })
+    for (const d of destinos ?? []) {
+      const { count } = await db.from('rh_alerta_ponto_envios').select('id', { count: 'exact', head: true })
+        .eq('data', p.iso).eq('numero', d.numero).eq('origem', 'chegada').eq('ref', ref).eq('status', 'erro')
+      if ((count ?? 0) >= 3) continue
+      const { data: reserva } = await db.from('rh_alerta_ponto_envios')
+        .insert({ data: p.iso, numero: d.numero, nome: d.nome, origem: 'chegada', ref }).select('id').single()
+      if (!reserva) continue // já avisado
+      const { erro } = await enviar(wa, d.numero, texto)
+      await db.from('rh_alerta_ponto_envios').update({ status: erro ? 'erro' : 'enviado', erro }).eq('id', reserva.id)
+      if (!erro) enviadas++
+    }
   }
   return enviadas
 }
@@ -161,7 +215,7 @@ Deno.serve(async (req) => {
     if (acao === 'desfalques') {
       const { data: papel } = await doUsuario.rpc('producao_papel')
       if (papel !== 'admin' && papel !== 'gestor') return resposta({ erro: 'Sem acesso.' }, 403)
-      try { return resposta(desfalques(await painelDoDia(db, new Date()))) }
+      try { return resposta(await desfalques(db, await painelDoDia(db, new Date()))) }
       catch (e) { console.error('desfalques', e); return resposta({ erro: 'Falha ao ler o ponto.' }, 500) }
     }
     const { data } = await doUsuario.rpc('rh_is_admin')
@@ -192,16 +246,20 @@ Deno.serve(async (req) => {
       const numero = numeroParaEnvio(corpo.numero)
       if (!numero) return resposta({ erro: 'Informe o número com DDD.' }, 400)
       if (!conexao) return semConexao()
-      const r = await perguntar(db, wa, { colaborador_id: null, nome: 'Teste', numero, texto: montarPergunta(config.pergunta_texto, 'Teste'), data: agora.iso, origem: 'teste' })
+      const r = await perguntar(db, wa, { colaborador_id: null, nome: 'Teste', numero, texto: montarPergunta(config.pergunta_texto, 'Teste', agora.min), data: agora.iso, origem: 'teste' })
       return r && !r.erro ? resposta({ ok: true }) : resposta({ erro: r?.erro ?? 'Não foi possível registrar o teste.' }, 502)
     }
 
     const querLista = acao !== 'auto' || (config.envio_automatico && naJanela(config.horario, agora.min))
-    const querPergunta = acao === 'auto' && config.pergunta_ativa && naJanela(config.pergunta_horario, agora.min)
-    if (!querLista && !querPergunta) return resposta({ pulado: 'fora do horário' })
+    const querPergunta = acao === 'auto' && config.pergunta_ativa
+    const querChegada = acao === 'auto' && config.avisar_chegada
+    if (!querLista && !querPergunta && !querChegada) return resposta({ pulado: 'fora do horário' })
 
     const p = await painelDoDia(db, new Date())
     if (acao === 'previa') return resposta({ texto: p.texto, confiavel: p.confiavel, conexao })
+
+    // A chegada é uma batida lida: vale mesmo que a leitura esteja atrasada.
+    const chegadas = querChegada && conexao && p.diaUtil ? await avisarChegadas(db, wa, p) : 0
 
     // Sem leitura recente do relógio, "faltou" pode ser só o PC da fábrica desligado.
     if (!p.confiavel) return resposta({ erro: 'O relógio de ponto está sem leitura recente. Nada foi enviado.' }, 409)
@@ -209,8 +267,8 @@ Deno.serve(async (req) => {
     if (acao === 'auto' && (!p.diaUtil || !p.batidasHoje)) return resposta({ pulado: 'sem expediente' })
     if (!conexao) return semConexao()
 
-    const perguntas = querPergunta ? await perguntarAosAusentes(db, wa, config.pergunta_texto, p.iso, p.semBatida) : 0
-    if (!querLista) return resposta({ perguntas })
+    const perguntas = querPergunta ? await perguntarAosAusentes(db, wa, config, p.iso, p.min, p.semBatida) : 0
+    if (!querLista) return resposta({ perguntas, chegadas })
 
     const { data: destinos, error } = await db.from('rh_alerta_ponto_destinatarios').select('nome,numero').eq('ativo', true)
     if (error) throw new Error(error.message)
