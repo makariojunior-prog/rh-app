@@ -28,7 +28,7 @@ fixa/recolhível, roteamento, VT).
 Vagas públicas: o site (Vercel, projeto `vagas-cantina`) está no repo `vagas-cantina`; `/vagas` aqui só redireciona para ele
 (candidatos anônimos → `candidatos` + bucket `curriculos`). Migrations do RH em `supabase/migrations/`
 (as antigas em `sql/`); edge functions em `supabase/functions` (`rh-usuarios`, `rh-campanha-ia`,
-`rh-campanha-analise`, `ponto-ingest`). Backup do Supabase: `backup/` e `docs/backup/`.
+`rh-campanha-analise`, `ponto-ingest`, `rh-alerta-ponto`). Backup do Supabase: `backup/` e `docs/backup/`.
 
 ## Executar
 
