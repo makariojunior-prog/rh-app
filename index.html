@@ -675,6 +675,46 @@
       return empMap;
     }
 
+    // ===== CRACHA:INICIO =====
+    // O crachá do iPonto não muda quando o nome é corrigido: no CSV importado, quem tem o crachá no
+    // cadastro passa a usar o nome do cadastro. Bloco puro, testado em scripts/cracha.test.mjs.
+    function crachaNum(c){ return String(c||'').replace(/\D/g,'').replace(/^0+/,''); }
+    // empMap: parsePontoDetalhado(); colabs: [{id,nome,cracha_ponto,admissao}] ativos.
+    // Retorna { empMap, nomes:{nomeCsv: nomeCadastro}, aprender:[{id,cracha}] }.
+    function aplicarCrachas(empMap, colabs){
+      var norm=function(n){ return String(n||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toUpperCase().replace(/\s+/g,' ').trim(); };
+      var porCracha={}, porNome={};
+      (colabs||[]).forEach(function(c){
+        var n=crachaNum(c.cracha_ponto);
+        if(n) porCracha[n]=c;
+        porNome[norm(c.nome)]=c;
+      });
+      var saida={}, nomes={}, aprender=[];
+      Object.keys(empMap).forEach(function(k){
+        var emp=empMap[k], n=crachaNum(emp.cracha), dono=porCracha[n];
+        // número reaproveitado: CSV inteiro anterior à admissão é de outra pessoa
+        if(dono && dono.admissao && Object.keys(emp.dias).every(function(d){ return d<dono.admissao; })) dono=null;
+        var nome=dono?dono.nome:emp.nome;
+        if(!porCracha[n] && n){
+          var c=porNome[norm(emp.nome)];
+          if(c && !crachaNum(c.cracha_ponto)){ aprender.push({id:c.id,cracha:n}); porCracha[n]=c; }
+        }
+        nomes[emp.nome]=nome;
+        saida[nome]=Object.assign({},emp,{nome:nome,dias:Object.assign({},saida[nome]&&saida[nome].dias,emp.dias)});
+      });
+      return { empMap:saida, nomes:nomes, aprender:aprender };
+    }
+    // ===== CRACHA:FIM =====
+
+    // Aplica os crachás do cadastro ao CSV e guarda o crachá de quem casou pelo nome.
+    async function vincularCrachas(empMap, empresaId) {
+      const { data, error } = await _supa.from('colaboradores').select('id,nome,cracha_ponto,admissao').eq('empresa_id', empresaId).eq('ativo', true);
+      if (error) throw error;
+      const r = aplicarCrachas(empMap, data);
+      await Promise.all(r.aprender.map(a => _supa.from('colaboradores').update({ cracha_ponto: a.cracha }).eq('id', a.id)));
+      return r;
+    }
+
     // Persiste registros de ponto no Supabase (upsert por id empresa+nome+data)
     async function upsertRegistrosPonto(empMap, empresaId) {
       const norm = n => String(n||'').normalize('NFD').replace(/[̀-ͯ]/g,'').toUpperCase().replace(/\s+/g,' ').trim();
@@ -2554,6 +2594,7 @@
           bancoNome:"", bancoCodigo:"", bancoTipoConta:"", bancoAgencia:"", bancoConta:"",
           salario:"", transporte:"", periculosidade:false,
           codigoDominio:"",
+          crachaPonto:"",
           jornada:"SEG-SAB", dispensadoPonto:false,
           emDesligamento:false, desligamentoAviso:"", desligamentoPrevisto:"",
           contaSalario:false, aditivoContrato:false, usoArmario:false,
@@ -2574,6 +2615,7 @@
           salario:Number(c.salario)||0, inss:calcINSS(c.salario), fgts:calcFGTS(c.salario),
           transporte:Number(c.transporte)||0, periculosidade:!!c.periculosidade,
           codigoDominio:c.codigo_dominio||'',
+          crachaPonto:c.cracha_ponto||'',
           jornada:c.jornada||'SEG-SAB', dispensadoPonto:!!c.dispensado_ponto,
           contaSalario:!!c.conta_salario, aditivoContrato:!!c.aditivo_contrato,
           usoArmario:!!c.uso_armario, lgpd:!!c.lgpd, imagem:!!c.imagem,
@@ -2730,6 +2772,7 @@
             salario:String(c.salario||''), transporte:String(c.transporte||''),
             periculosidade:!!c.periculosidade,
             codigoDominio:c.codigo_dominio||'',
+          crachaPonto:c.cracha_ponto||'',
             jornada:c.jornada||'SEG-SAB',
             emDesligamento:!!c.em_desligamento, desligamentoAviso:c.desligamento_aviso||'', desligamentoPrevisto:c.desligamento_previsto||'',
             contaSalario:!!c.conta_salario, aditivoContrato:!!c.aditivo_contrato,
@@ -2814,6 +2857,7 @@
               fgts:calcFGTS(parseFloat(String(form.salario).replace(",","."))||0),
               transporte:parseFloat(String(form.transporte).replace(",","."))||0,
               codigo_dominio:String(form.codigoDominio||'').replace(/\D/g,'').slice(0,10)||null,
+              cracha_ponto:crachaNum(form.crachaPonto)||null,
               jornada:form.jornada||'SEG-SAB',
               dispensado_ponto:!!form.dispensadoPonto,
               periculosidade:!!form.periculosidade,
@@ -3121,6 +3165,12 @@
                 <div style={{marginBottom:14}}>
                   <label style={s.label}>FGTS (calculado)</label>
                   <div style={{...s.input,background:"var(--c-subtle)",color:C.muted,fontSize:13}}>{fmtBRL(calcFGTS(parseFloat(String(form.salario).replace(",","."))||0))} <span style={{fontSize:11,marginLeft:4}}>— 8% do salário</span></div>
+                </div>
+                <div style={{marginBottom:14}}>
+                  <label style={s.label}>Crachá do ponto (opcional)</label>
+                  <input style={s.input} inputMode="numeric" value={form.crachaPonto||""} placeholder="Ex: 126"
+                    onChange={e=>setForm(p=>({...p,crachaPonto:e.target.value.replace(/\D/g,"").slice(0,16)}))}/>
+                  <div style={{fontSize:11,color:C.muted,marginTop:4}}>Número no iPonto. Preenchido sozinho na importação do CSV quando o nome confere.</div>
                 </div>
                 {/* Código do empregado na Domínio Sistemas — usado na exportação de lançamentos da Folha */}
                 <div style={{marginBottom:14}}>
@@ -11114,8 +11164,8 @@
           reader.onload = async ev => {
             try {
               const text = new TextDecoder("iso-8859-1").decode(new Uint8Array(ev.target.result));
-              const empMap = parsePontoDetalhado(text);
               setCsvStatus({ok:null, msg:"⏳ Salvando ponto no banco..."});
+              const { empMap } = await vincularCrachas(parsePontoDetalhado(text), empresaId);
               const r = await upsertRegistrosPonto(empMap, empresaId);
               setCsvStatus({ok:true, msg:`✅ ${r.count} registros salvos/atualizados.`});
               carregar();
@@ -12317,11 +12367,11 @@
             return;
           }
           const reader = new FileReader();
-          reader.onload = (e)=>{
+          reader.onload = async (e)=>{
             try {
               const bytes = new Uint8Array(e.target.result);
               const text = new TextDecoder("iso-8859-1").decode(bytes);
-              const data = parsePontoDetalhado(text);
+              const { empMap: data } = await vincularCrachas(parsePontoDetalhado(text), empresaId);
               setFolhaData(data);
               setCsvStatus({ok:true, msg:`✅ Ponto importado: ${Object.keys(data).length} colaboradores. Salvando no banco...`});
               upsertRegistrosPonto(data, empresaId).then(r=>{
@@ -15414,11 +15464,15 @@
         if(!file){ return; }
         if(!file.name.toLowerCase().endsWith(".csv")){ setCsvStatus({ok:false,msg:"Selecione um arquivo .csv exportado do ponto eletrônico."}); return; }
         const reader=new FileReader();
-        reader.onload=(e)=>{
+        reader.onload=async (e)=>{
           try{
             const bytes=new Uint8Array(e.target.result);
             const text=new TextDecoder("iso-8859-1").decode(bytes);
             const {employees:emps,semanaIni:ini,semanaFim:fim}=parseCSV(text);
+            // nomes do cadastro pelo crachá; sem isso (formato diferente ou rede) seguem os do CSV
+            let vinculo=null;
+            try { vinculo=await vincularCrachas(parsePontoDetalhado(text), empresaId); } catch(e) { console.error('crachá (VT):',e); }
+            if(vinculo) emps.forEach(emp=>{ emp.nome=vinculo.nomes[emp.nome]||emp.nome; });
             // Sobrescreve a escala auto-detectada pelo CSV com a jornada cadastrada no perfil do colaborador,
             // quando disponível. Evita marcar como SEG-SEX um colaborador SEG-SAB que faltou no sábado.
             const normNome = n => String(n||'').normalize('NFD').replace(/[̀-ͯ]/g,'').toUpperCase().replace(/\s+/g,' ').trim();
@@ -15439,7 +15493,7 @@
             });
             // Salva dados detalhados do ponto no Supabase
             try {
-              const empMap = parsePontoDetalhado(text);
+              const empMap = vinculo ? vinculo.empMap : parsePontoDetalhado(text);
               upsertRegistrosPonto(empMap, empresaId).then(r=>{
                 if(r.count>0) setCsvStatus(prev=>({...prev, msg:(prev?.msg||'')+` | 🗄️ ${r.count} registros de ponto salvos.`}));
               }).catch(()=>{});
