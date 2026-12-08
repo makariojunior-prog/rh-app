@@ -74,7 +74,8 @@ só backend: `REVOKE ALL ... FROM PUBLIC, anon, authenticated` + `GRANT ALL ... 
 Ponto em tempo real: o agente PowerShell `agente-ponto/` (PC do iPonto, na fábrica) lê o AFD do relógio
 iDClass 671 a cada 5 min e envia à edge function `ponto-ingest` (sem JWT; token conferido pelo hash em
 `ponto_agente_tokens`) → `batidas_ponto` (empresa pelo CPF do colaborador). Só leitura no app: Banco de Ponto
-→ 📡 Hoje. A folha segue pelo CSV. Instalação e troca de token: `agente-ponto/LEIA-ME.md`.
+→ 📡 Hoje. A folha segue pelo CSV. Também no card 🚨 Ausências do Dashboard. O iDClass só responde ao `curl.exe`.
+Instalação: `agente-ponto/LEIA-ME.md`; estado, aprendizados e pendências: `docs/ponto-tempo-real.md`.
 
 Padrões (editáveis em ⚙️ Configurações): passagem VT `R$ 4,30`, DSR `R$ 7,20`.
 
