@@ -105,3 +105,15 @@ test('painel: casa batidas por CPF, ordena por gravidade e lista não identifica
   ]);
   assert.equal(p.resumo.ausente, 1);
 });
+
+test('atraso coberto por atestado não conta; leitura confiável exige contato recente e sem erro', () => {
+  const r = pvStatus({ batidas: ['10:00'], previsto: PREV, ausencia: 'atestado_meio', ehHoje: true, agoraMin: 700 });
+  assert.equal(r.status, 'presente');
+  const { pvLeituraConfiavel } = carregarPontoVivo();
+  const agora = Date.parse('2026-12-08T10:00:00-03:00');
+  const ok = { ultimo_contato: '2026-12-08T09:55:00-03:00', ultimo_erro: null };
+  assert.equal(pvLeituraConfiavel([ok], agora), true);
+  assert.equal(pvLeituraConfiavel([], agora), false);
+  assert.equal(pvLeituraConfiavel([{ ...ok, ultimo_erro: 'x' }], agora), false);
+  assert.equal(pvLeituraConfiavel([{ ...ok, ultimo_contato: '2026-12-08T09:00:00-03:00' }], agora), false);
+});
