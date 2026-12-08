@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { destino, gerarPainel } from './gerar-painel-alerta.mjs';
-import { agoraLocal, montarMensagem, naJanela, numeroParaEnvio } from '../supabase/functions/rh-alerta-ponto/mensagem.js';
+import { agoraLocal, chaveTelefone, montarMensagem, montarPergunta, naJanela, numeroParaEnvio } from '../supabase/functions/rh-alerta-ponto/mensagem.js';
 
 test('painel.js da função está igual ao do index.html', () => {
   assert.equal(readFileSync(destino, 'utf8').replace(/\r\n/g, '\n'), gerarPainel());
@@ -33,4 +33,13 @@ test('mensagem lista faltantes e atrasados', () => {
   assert.match(t, /BIA TESTE — chegou 07:25 \(\+25 min\)/);
   assert.doesNotMatch(t, /CAIO/);
   assert.match(montarMensagem({ iso: '2026-12-08', hora: '09:00', empresas: [{ nome: 'x', linhas: [] }] }), /Nenhuma falta ou atraso/);
+});
+
+test('telefone casa com e sem o nono dígito', () => {
+  assert.equal(chaveTelefone('(62) 90000-1234'), chaveTelefone('556200001234'));
+  assert.equal(chaveTelefone('1234'), null);
+});
+
+test('pergunta usa o primeiro nome', () => {
+  assert.equal(montarPergunta('Oi, {nome}!', 'MARIA DAS DORES'), 'Oi, Maria!');
 });

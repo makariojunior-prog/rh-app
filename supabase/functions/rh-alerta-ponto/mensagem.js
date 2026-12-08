@@ -52,3 +52,16 @@ export function montarMensagem({ iso, hora, empresas }) {
   }
   return partes.join('\n');
 }
+
+// DDD + últimos 8 dígitos: iguala o número com e sem o nono dígito.
+export function chaveTelefone(numero) {
+  const n = numeroParaEnvio(numero);
+  return n ? n.slice(2, 4) + n.slice(-8) : null;
+}
+
+// Texto da pergunta ao colaborador; {nome} vira o primeiro nome.
+export function montarPergunta(modelo, nomeCompleto) {
+  const p = String(nomeCompleto || '').trim().split(/\s+/)[0] || '';
+  const nome = p.charAt(0).toUpperCase() + p.slice(1).toLowerCase();
+  return String(modelo).replace(/\{nome\}/g, nome);
+}

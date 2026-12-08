@@ -1123,6 +1123,90 @@
       // ============================================================
       // DASHBOARD
       // ============================================================
+      // Conversa do WhatsApp do RH. A RLS só devolve mensagens a administradores.
+      function ListaConversaWA({ mensagens }) {
+        async function abrir(caminho) {
+          const janela = window.open('', '_blank');
+          const { data, error } = await _supa.storage.from('rh-wa-midia').createSignedUrl(caminho, 300);
+          if (error || !data) { if (janela) janela.close(); alert('Não foi possível abrir o arquivo.'); return; }
+          if (janela) janela.location = data.signedUrl;
+        }
+        const rotulo = { audio: '🎤 Áudio', imagem: '🖼️ Imagem', documento: '📄 Documento' };
+        return (
+          <div style={{display:'flex',flexDirection:'column',gap:6}}>
+            {mensagens.map(m => (
+              <div key={m.id} style={{alignSelf:m.direcao==='recebida'?'flex-start':'flex-end',maxWidth:'85%',padding:'6px 10px',borderRadius:10,border:'1px solid '+C.border,background:m.direcao==='recebida'?'var(--c-subtle)':'transparent',fontSize:13,whiteSpace:'pre-wrap'}}>
+                {m.tipo!=='texto' && (m.arquivo_path
+                  ? <button onClick={()=>abrir(m.arquivo_path)} style={{...s.btnOutline,fontSize:11,padding:'3px 8px',marginRight:6}}>{rotulo[m.tipo]} · abrir</button>
+                  : <em>{rotulo[m.tipo]} (arquivo não recebido) </em>)}
+                {m.texto}
+                <div style={{fontSize:10,color:C.muted,marginTop:2}}>
+                  {new Date(m.criado_em).toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})}{m.status==='erro'?' · não enviada':''}
+                </div>
+              </div>
+            ))}
+          </div>
+        );
+      }
+
+      function ConversaWAColaborador({ colabId }) {
+        const [mensagens, setMensagens] = React.useState([]);
+        React.useEffect(() => {
+          let vivo = true;
+          setMensagens([]);
+          if (!colabId) return;
+          _supa.from('rh_wa_mensagens').select('*').eq('colaborador_id', colabId).order('id', { ascending: false }).limit(200)
+            .then(({ data }) => { if (vivo) setMensagens((data || []).slice().reverse()); });
+          return () => { vivo = false; };
+        }, [colabId]);
+        if (!mensagens.length) return null;
+        return (
+          <details style={{marginBottom:14}}>
+            <summary style={{cursor:'pointer',fontWeight:700,color:C.pri,fontSize:13}}>💬 Conversas pelo WhatsApp do RH ({mensagens.length})</summary>
+            <div style={{maxHeight:320,overflowY:'auto',marginTop:8}}><ListaConversaWA mensagens={mensagens}/></div>
+          </details>
+        );
+      }
+
+      // Respostas de hoje no card de Ausências, atualizadas a cada 30 s.
+      function RespostasWAHoje() {
+        const [mensagens, setMensagens] = React.useState([]);
+        const [aberto, setAberto] = React.useState(null);
+        React.useEffect(() => {
+          let vivo = true;
+          const ler = () => _supa.from('rh_wa_mensagens').select('*').eq('data', toISO(new Date())).order('id').limit(500)
+            .then(({ data }) => { if (vivo) setMensagens(data || []); });
+          ler();
+          const t = setInterval(ler, 30000);
+          return () => { vivo = false; clearInterval(t); };
+        }, []);
+        const pessoas = {};
+        mensagens.forEach(m => { const k = m.colaborador_id || m.numero; (pessoas[k] = pessoas[k] || []).push(m); });
+        const lista = Object.entries(pessoas).filter(([, ms]) => ms.some(m => m.origem !== 'teste'));
+        const responderam = lista.filter(([, ms]) => ms.some(m => m.direcao === 'recebida'));
+        const aguardando = lista.filter(([, ms]) => ms.some(m => m.origem === 'pergunta' && m.status === 'ok') && !ms.some(m => m.direcao === 'recebida'));
+        if (!responderam.length && !aguardando.length) return null;
+        return (
+          <div style={{marginBottom:8}}>
+            <div style={{fontSize:11,fontWeight:700,color:C.pri,textTransform:'uppercase',letterSpacing:'0.05em',marginBottom:6}}>💬 Justificativas de hoje</div>
+            {responderam.map(([k, ms]) => {
+              const ultima = ms.filter(m => m.direcao === 'recebida').pop();
+              return (
+                <div key={k} style={{border:'1px solid '+C.border,borderRadius:8,padding:'5px 9px',marginBottom:4}}>
+                  <div onClick={()=>setAberto(aberto===k?null:k)} style={{cursor:'pointer'}}>
+                    <strong style={{fontSize:12,color:C.pri}}>{ms[0].nome}</strong>
+                    <div style={{fontSize:12}}>{ultima.texto || (ultima.tipo==='audio'?'🎤 Áudio':ultima.tipo==='imagem'?'🖼️ Imagem':'📄 Documento')}</div>
+                    <div style={{fontSize:10,color:C.muted}}>{new Date(ultima.criado_em).toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'})} · {aberto===k?'fechar':'ver conversa'}</div>
+                  </div>
+                  {aberto===k && <div style={{marginTop:6}}><ListaConversaWA mensagens={ms}/></div>}
+                </div>
+              );
+            })}
+            {aguardando.length>0 && <div style={{fontSize:11,color:C.muted}}>Sem resposta: {aguardando.map(([, ms]) => ms[0].nome).join(', ')}</div>}
+          </div>
+        );
+      }
+
       function DashboardPage({ onNavegar, colabAPI, setColabAPI, empresaId }) {
         const hoje = new Date();
         hoje.setHours(12, 0, 0, 0);
@@ -1493,6 +1577,7 @@
                     </div>
                   </div>
                 ))}
+                <RespostasWAHoje/>
                 {ausencias.retornandoHoje.length>0&&(
                   <div style={{marginBottom:8}}>
                     <div style={{fontSize:11,fontWeight:800,color:C.green,textTransform:"uppercase",letterSpacing:"0.06em",marginBottom:8}}>🔔 Retorno esperado HOJE — confirmar presença!</div>
@@ -3214,6 +3299,7 @@
             </div>
 
             {!editando.novo && <DocumentosColaborador empresaId={empresaId} colab={editando}/>}
+            {!editando.novo && <ConversaWAColaborador colabId={editando.id_supa}/>}
 
             <div style={{display:"flex",gap:10,marginTop:4,marginBottom:12}}>
               <button onClick={salvar} style={s.btn} disabled={loading}>{loading?"Salvando...":"💾 Salvar"}</button>
@@ -13873,10 +13959,21 @@
         const [msg, setMsg] = React.useState('');
         const [previa, setPrevia] = React.useState('');
         const [ocupado, setOcupado] = React.useState(false);
+        const [modelo, setModelo] = React.useState(null); // texto da pergunta em edição
+        const [teste, setTeste] = React.useState('');
+
+        async function enviarTeste() {
+          setOcupado(true); setMsg('');
+          const { error } = await _supa.functions.invoke('rh-alerta-ponto', { body: { acao: 'teste', numero: teste } });
+          let detalhe = error && error.message;
+          if (error) { try { detalhe = (await error.context.json()).erro || detalhe; } catch (e) {} }
+          setMsg(error ? detalhe : 'Teste enviado ✓ Responda no WhatsApp para conferir o recebimento.');
+          setOcupado(false);
+        }
 
         async function carregar() {
           const [c, d, e] = await Promise.all([
-            _supa.from('rh_alerta_ponto_config').select('envio_automatico,horario').eq('id', true).single(),
+            _supa.from('rh_alerta_ponto_config').select('envio_automatico,horario,pergunta_ativa,pergunta_horario,pergunta_texto').eq('id', true).single(),
             _supa.from('rh_alerta_ponto_destinatarios').select('*').order('criado_em'),
             _supa.from('rh_alerta_ponto_envios').select('*').order('id', { ascending: false }).limit(5),
           ]);
@@ -13925,7 +14022,7 @@
         return (
           <div style={s.card}>
             <div style={s.cardTitle}>📲 Alertas de ponto por WhatsApp</div>
-            <div style={{fontSize:12,color:C.muted,marginBottom:12}}>Faltantes e atrasados do dia, enviados pelo WhatsApp de Compras. Vale para as duas empresas.</div>
+            <div style={{fontSize:12,color:C.muted,marginBottom:12}}>Lista de faltantes e atrasados para a gerência, enviada pelo WhatsApp do RH. Vale para as duas empresas.</div>
             {dados && <React.Fragment>
               <div style={{display:'flex',gap:16,flexWrap:'wrap',alignItems:'center',marginBottom:14}}>
                 <label style={{display:'flex',gap:6,alignItems:'center',fontSize:13,cursor:'pointer'}}>
@@ -13958,6 +14055,28 @@
               {dados.envios.length>0 && <div style={{marginTop:12,fontSize:11,color:C.muted}}>
                 Últimos envios: {dados.envios.map(e=>new Date(e.criado_em).toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})+' '+e.nome+' ('+(e.status==='erro'?'falhou':e.status)+')').join(' · ')}
               </div>}
+              <div style={{borderTop:'1px solid '+C.border,marginTop:16,paddingTop:12}}>
+                <div style={{fontWeight:700,color:C.pri,fontSize:13,marginBottom:8}}>💬 Pergunta a quem não bateu ponto</div>
+                <div style={{display:'flex',gap:16,flexWrap:'wrap',alignItems:'center',marginBottom:10}}>
+                  <label style={{display:'flex',gap:6,alignItems:'center',fontSize:13,cursor:'pointer'}}>
+                    <input type="checkbox" checked={dados.config.pergunta_ativa} onChange={e=>{ if(!e.target.checked || window.confirm('Os colaboradores sem batida passarão a receber a mensagem automaticamente. Ligar?')) salvarConfig({pergunta_ativa:e.target.checked}); }}/>
+                    Enviar automaticamente (segunda a sábado)
+                  </label>
+                  <label style={{display:'flex',gap:6,alignItems:'center',fontSize:13}}>
+                    às
+                    <input type="time" style={{...s.input,width:130}} defaultValue={dados.config.pergunta_horario.slice(0,5)}
+                      onBlur={e=>{ if(e.target.value && e.target.value!==dados.config.pergunta_horario.slice(0,5)) salvarConfig({pergunta_horario:e.target.value}); }}/>
+                  </label>
+                </div>
+                <textarea style={{...s.input,width:'100%',minHeight:80,fontFamily:'inherit'}} maxLength={1000}
+                  value={modelo===null?dados.config.pergunta_texto:modelo} onChange={e=>setModelo(e.target.value)}/>
+                <div style={{fontSize:11,color:C.muted,margin:'4px 0 8px'}}>{'{nome}'} é trocado pelo primeiro nome do colaborador.</div>
+                <div style={{display:'flex',gap:8,flexWrap:'wrap',alignItems:'center'}}>
+                  <button style={s.btn} disabled={modelo===null||!modelo.trim()} onClick={async()=>{ if(await salvarConfig({pergunta_texto:modelo.trim()})){ setModelo(null); setMsg('Mensagem salva ✓'); } }}>💾 Salvar mensagem</button>
+                  <input style={{...s.input,width:180}} placeholder="Número para teste" value={teste} onChange={e=>setTeste(e.target.value)}/>
+                  <button style={s.btn} disabled={ocupado||!teste.trim()||modelo!==null} onClick={enviarTeste}>📤 Enviar teste</button>
+                </div>
+              </div>
             </React.Fragment>}
             {msg && <div style={{marginTop:10,fontSize:12,fontWeight:700}}>{msg}</div>}
             {previa && <pre style={{marginTop:10,padding:12,border:'1px solid '+C.border,borderRadius:8,fontSize:12,whiteSpace:'pre-wrap',fontFamily:'inherit'}}>{previa}</pre>}
