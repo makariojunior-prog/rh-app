@@ -25,11 +25,18 @@ Em produção e funcionando (PRs #32, #34, #35).
 
 ## Alerta por WhatsApp
 
-- Função `rh-alerta-ponto` (sem JWT; segredo do cofre ou login admin), pela conexão DigiSAC do Compras (`COMPRAS_WA_*`).
+- Função `rh-alerta-ponto` (sem JWT; segredo do cofre ou login admin), pela conexão do RH no DigiSAC.
 - Números, horário e liga/desliga em ⚙️ Configurações; histórico em `rh_alerta_ponto_envios`; pg_cron `rh-alerta-ponto`.
 - Não envia com o relógio sem leitura recente. Feriados cadastrados só no navegador não chegam à função;
   o automático se protege não enviando em dia sem nenhuma batida.
 - Mexeu no bloco `PONTOVIVO`: rode `node scripts/gerar-painel-alerta.mjs` e publique a função de novo.
+
+## WhatsApp do RH (conversas)
+
+- Conexão "Setor de RH" no DigiSAC (`rh_alerta_ponto_config.service_id`); URL e token são os segredos `COMPRAS_WA_*`.
+- `rh-wa-webhook` recebe as respostas (segredo `rh_wa_webhook_secret` no cofre, na URL cadastrada no DigiSAC).
+- Histórico em `rh_wa_mensagens` (só admin lê); mídia no bucket privado `rh-wa-midia`.
+- Pergunta automática liga em ⚙️ Configurações.
 
 ## Aprendizados
 

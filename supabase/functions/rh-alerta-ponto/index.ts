@@ -1,12 +1,12 @@
 // deno-lint-ignore-file no-explicit-any
 /**
- * Envia por WhatsApp (conexão DigiSAC do Compras) a lista de faltantes e atrasados do dia.
- * Ações: 'previa' (só monta o texto), 'enviar' (manda agora) e 'auto' (agendador pg_cron).
+ * WhatsApp do RH (DigiSAC): lista de faltantes e atrasados para a gerência e pergunta a quem não bateu ponto.
+ * Ações: 'previa', 'enviar' (lista agora), 'teste' (pergunta para um número), 'conexoes' e 'auto' (pg_cron).
  * Implante SEM verificação de JWT: exige o segredo do cofre (x-cron-secret) ou login de administrador.
  */
 import { createClient } from 'npm:@supabase/supabase-js@2'
 import { calcularFeriadosBR, pvCpf, pvEscalaPorColab, pvLeituraConfiavel, pvMontarPainel, pvNorm } from './painel.js'
-import { agoraLocal, montarMensagem, naJanela } from './mensagem.js'
+import { agoraLocal, montarMensagem, montarPergunta, naJanela, numeroParaEnvio } from './mensagem.js'
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -48,9 +48,10 @@ async function painelDoDia(db: any, instante: Date) {
   const feriadosSet = new Set(Object.keys(calcularFeriadosBR(Number(iso.slice(0, 4)))))
   const empresas: { nome: string; linhas: any[] }[] = []
   let batidasHoje = 0
+  const semBatida: any[] = []
   for (const emp of [...new Set((agentes ?? []).map((a: any) => a.empresa_id))] as string[]) {
     const [colabs, batidas, registros, atestados, ferias] = await Promise.all([
-      todas(() => db.from('colaboradores').select('nome,cpf,jornada,admissao,dispensado_ponto').eq('empresa_id', emp).eq('ativo', true).order('id')),
+      todas(() => db.from('colaboradores').select('id,nome,telefone,cpf,jornada,admissao,dispensado_ponto').eq('empresa_id', emp).eq('ativo', true).order('id')),
       todas(() => db.from('batidas_ponto').select('cpf,pis,hora').eq('empresa_id', emp).eq('data', iso).order('id')),
       todas(() => db.from('registros_ponto').select('colaborador_nome,data,previsto_e1,previsto_s1,previsto_e2,previsto_s2').eq('empresa_id', emp).gte('data', desde).lt('data', iso).order('id')),
       todas(() => db.from('atestados').select('colaborador_nome,periodo').eq('empresa_id', emp).lte('inicio', iso).gte('fim', iso).order('id')),
@@ -64,6 +65,11 @@ async function painelDoDia(db: any, instante: Date) {
       batidas: batidas.filter(b => !dispensados.has(pvCpf(b.cpf))),
       escalas: pvEscalaPorColab(registros), ausencias: ausenciasDoDia(atestados, ferias, iso),
     })
+    for (const l of linhas) {
+      if (l.status !== 'ausente' || l.semCpf) continue
+      const c = colabs.find(c => c.nome === l.nome)
+      if (c) semBatida.push(c)
+    }
     if (linhas.length) empresas.push({ nome: NOMES[emp] ?? emp, linhas })
   }
   return {
@@ -71,8 +77,52 @@ async function painelDoDia(db: any, instante: Date) {
     texto: montarMensagem({ iso, hora, empresas }),
     confiavel: pvLeituraConfiavel(agentes, instante.getTime()),
     diaUtil: new Date(iso + 'T12:00:00').getDay() !== 0 && !feriadosSet.has(iso),
-    batidasHoje,
+    batidasHoje, semBatida,
   }
+}
+
+type Wa = { base: string; token: string; serviceId: string }
+
+/** Manda um texto pela conexão do RH. Retorna o id externo ou o erro. */
+async function enviar(wa: Wa, numero: string, texto: string): Promise<{ id: string | null; erro: string | null }> {
+  try {
+    const r = await fetch(`${wa.base}/api/v1/messages`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${wa.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: texto, number: numero, serviceId: wa.serviceId, origin: 'bot', dontOpenticket: true }),
+      signal: AbortSignal.timeout(20000),
+    })
+    const bruto = await r.text()
+    if (!r.ok) return { id: null, erro: `DigiSAC recusou (${r.status}) ${bruto.slice(0, 200)}` }
+    let id: unknown = null
+    try { const c = JSON.parse(bruto); id = c?.id ?? c?.data?.id ?? c?.message?.id } catch { /* sem corpo */ }
+    return { id: typeof id === 'string' ? id : null, erro: null }
+  } catch { return { id: null, erro: 'Não foi possível falar com o DigiSAC.' } }
+}
+
+/** Envia a pergunta e guarda no histórico. A linha é reservada antes (uma pergunta por dia). */
+async function perguntar(db: any, wa: Wa, p: { colaborador_id: string | null; nome: string; numero: string; texto: string; data: string; origem: 'pergunta' | 'teste' }) {
+  const { data: reserva } = await db.from('rh_wa_mensagens')
+    .insert({ ...p, direcao: 'enviada', status: 'enviando' }).select('id').single()
+  if (!reserva) return null
+  const r = await enviar(wa, p.numero, p.texto)
+  const { error } = await db.from('rh_wa_mensagens').update({ status: r.erro ? 'erro' : 'ok', erro: r.erro, id_externo: r.id }).eq('id', reserva.id)
+  if (error) await db.from('rh_wa_mensagens').update({ status: r.erro ? 'erro' : 'ok', erro: r.erro }).eq('id', reserva.id)
+  return r
+}
+
+async function perguntarAosAusentes(db: any, wa: Wa, modelo: string, iso: string, ausentes: any[]) {
+  let enviadas = 0
+  for (const c of ausentes) {
+    const numero = numeroParaEnvio(c.telefone)
+    if (!numero) continue
+    const { data: hoje } = await db.from('rh_wa_mensagens').select('status')
+      .eq('colaborador_id', c.id).eq('data', iso).eq('origem', 'pergunta')
+    if ((hoje ?? []).some((m: any) => m.status !== 'erro') || (hoje ?? []).length >= 3) continue
+    const r = await perguntar(db, wa, { colaborador_id: c.id, nome: c.nome, numero, texto: montarPergunta(modelo, c.nome), data: iso, origem: 'pergunta' })
+    if (r && !r.erro) enviadas++
+  }
+  return enviadas
 }
 
 Deno.serve(async (req) => {
@@ -95,18 +145,40 @@ Deno.serve(async (req) => {
   }
   if (!autorizado) return resposta({ erro: 'Só administradores podem usar o alerta de ponto.' }, 401)
 
-  let acao = ''
-  try { acao = (await req.json())?.acao ?? '' } catch { /* corpo vazio */ }
-  if (!['previa', 'enviar', 'auto'].includes(acao)) return resposta({ erro: 'Pedido inválido.' }, 400)
-
-  const base = Deno.env.get('COMPRAS_WA_DIGISAC_URL'), token = Deno.env.get('COMPRAS_WA_DIGISAC_TOKEN'), serviceId = Deno.env.get('COMPRAS_WA_DIGISAC_SERVICE_ID')
-  const conexao = !!(base && token && serviceId)
+  let corpo: { acao?: string; numero?: string } = {}
+  try { corpo = await req.json() } catch { /* corpo vazio */ }
+  const acao = corpo.acao ?? ''
+  if (!['previa', 'enviar', 'teste', 'conexoes', 'auto'].includes(acao)) return resposta({ erro: 'Pedido inválido.' }, 400)
 
   try {
-    if (acao === 'auto') {
-      const { data: config } = await db.from('rh_alerta_ponto_config').select('envio_automatico,horario').eq('id', true).single()
-      if (!config?.envio_automatico || !naJanela(config.horario, agoraLocal(new Date()).min)) return resposta({ pulado: 'fora do horário' })
+    const { data: config, error: erroConfig } = await db.from('rh_alerta_ponto_config').select('*').eq('id', true).single()
+    if (erroConfig) throw new Error(erroConfig.message)
+    // Mesma conta DigiSAC do Compras (lumar.digisac.io); a conexão é a do número do RH.
+    const base = (Deno.env.get('COMPRAS_WA_DIGISAC_URL') ?? '').replace(/\/+$/, ''), token = Deno.env.get('COMPRAS_WA_DIGISAC_TOKEN') ?? ''
+    const wa: Wa = { base, token, serviceId: config.service_id ?? '' }
+    const conexao = !!(base && token && wa.serviceId)
+    const semConexao = () => resposta({ erro: 'A conexão do WhatsApp do RH ainda não está configurada.' }, 503)
+
+    if (acao === 'conexoes') {
+      const r = await fetch(`${base}/api/v1/services?perPage=100`, { headers: { Authorization: `Bearer ${token}` } })
+      if (!r.ok) return resposta({ erro: `DigiSAC respondeu ${r.status}` }, 502)
+      const j = await r.json()
+      return resposta({ conexoes: (j?.data ?? j ?? []).map((s: any) => ({ id: s.id, nome: s.name, numero: s.data?.status?.number ?? s.data?.myNumber ?? s.data?.number ?? null })) })
     }
+
+    const agora = agoraLocal(new Date())
+    if (acao === 'teste') {
+      const numero = numeroParaEnvio(corpo.numero)
+      if (!numero) return resposta({ erro: 'Informe o número com DDD.' }, 400)
+      if (!conexao) return semConexao()
+      const r = await perguntar(db, wa, { colaborador_id: null, nome: 'Teste', numero, texto: montarPergunta(config.pergunta_texto, 'Teste'), data: agora.iso, origem: 'teste' })
+      return r && !r.erro ? resposta({ ok: true }) : resposta({ erro: r?.erro ?? 'Não foi possível registrar o teste.' }, 502)
+    }
+
+    const querLista = acao !== 'auto' || (config.envio_automatico && naJanela(config.horario, agora.min))
+    const querPergunta = acao === 'auto' && config.pergunta_ativa && naJanela(config.pergunta_horario, agora.min)
+    if (!querLista && !querPergunta) return resposta({ pulado: 'fora do horário' })
+
     const p = await painelDoDia(db, new Date())
     if (acao === 'previa') return resposta({ texto: p.texto, confiavel: p.confiavel, conexao })
 
@@ -114,11 +186,14 @@ Deno.serve(async (req) => {
     if (!p.confiavel) return resposta({ erro: 'O relógio de ponto está sem leitura recente. Nada foi enviado.' }, 409)
     // No automático, dia sem nenhuma batida é folga geral (ex.: feriado local).
     if (acao === 'auto' && (!p.diaUtil || !p.batidasHoje)) return resposta({ pulado: 'sem expediente' })
-    if (!conexao) return resposta({ erro: 'A conexão com o DigiSAC não está configurada no servidor.' }, 503)
+    if (!conexao) return semConexao()
+
+    const perguntas = querPergunta ? await perguntarAosAusentes(db, wa, config.pergunta_texto, p.iso, p.semBatida) : 0
+    if (!querLista) return resposta({ perguntas })
 
     const { data: destinos, error } = await db.from('rh_alerta_ponto_destinatarios').select('nome,numero').eq('ativo', true)
     if (error) throw new Error(error.message)
-    if (!destinos?.length) return resposta({ erro: 'Nenhum número ativo para receber o alerta.' }, 422)
+    if (!destinos?.length) return resposta({ erro: 'Nenhum número ativo para receber o alerta.', perguntas }, 422)
 
     const origem = acao === 'auto' ? 'auto' : 'manual'
     const resultados = []
@@ -131,22 +206,13 @@ Deno.serve(async (req) => {
       const { data: reserva } = await db.from('rh_alerta_ponto_envios')
         .insert({ data: p.iso, numero: d.numero, nome: d.nome, origem }).select('id').single()
       if (!reserva) continue // automático de hoje já enviado
-      let erro: string | null = null
-      try {
-        const r = await fetch(`${base!.replace(/\/+$/, '')}/api/v1/messages`, {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text: p.texto, number: d.numero, serviceId, origin: 'bot', dontOpenticket: true }),
-          signal: AbortSignal.timeout(20000),
-        })
-        if (!r.ok) erro = `DigiSAC recusou (${r.status}) ${(await r.text()).slice(0, 200)}`
-      } catch { erro = 'Não foi possível falar com o DigiSAC.' }
+      const { erro } = await enviar(wa, d.numero, p.texto)
       await db.from('rh_alerta_ponto_envios').update({ status: erro ? 'erro' : 'enviado', erro }).eq('id', reserva.id)
       resultados.push({ nome: d.nome, ok: !erro, erro })
     }
-    return resposta({ resultados })
+    return resposta({ resultados, perguntas })
   } catch (e) {
     console.error('rh-alerta-ponto', e)
-    return resposta({ erro: 'Falha ao montar ou enviar o alerta.' }, 500)
+    return resposta({ erro: 'Falha ao montar ou enviar.' }, 500)
   }
 })
