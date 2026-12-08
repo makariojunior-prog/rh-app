@@ -66,6 +66,21 @@ test('volta do almoço: atrasada, e pendente enquanto está no intervalo', () =>
   assert.equal(ok.status, 'presente');
 });
 
+test('almoço deslocado pela demanda do trabalho: sem atraso se a 1h foi respeitada', () => {
+  // saiu 12:40 (40 min depois do previsto) e voltou 13:42: 62 min de almoço, dentro da tolerância de 10 min.
+  const deslocado = pvStatus({ batidas: ['08:00', '12:40', '13:42'], previsto: PREV, ehHoje: true, agoraMin: 900 });
+  assert.equal(deslocado.status, 'presente');
+  assert.equal(deslocado.atrasoMin, 0);
+  // mesmo deslocamento, mas ficou 75 min no almoço: os 15 min além da 1h+tolerância continuam contando.
+  const estourou = pvStatus({ batidas: ['08:00', '12:40', '13:55'], previsto: PREV, ehHoje: true, agoraMin: 900 });
+  assert.equal(estourou.status, 'atrasado');
+  assert.equal(estourou.atrasoTipo, 'almoco');
+  assert.equal(estourou.atrasoMin, 15);
+  // ainda no almoço, mas saiu depois (12:40): não conta como atraso só por já ter passado das 13:00.
+  const aindaNoAlmoco = pvStatus({ batidas: ['08:00', '12:40'], previsto: PREV, ehHoje: true, agoraMin: 13 * 60 + 35 });
+  assert.equal(aindaNoAlmoco.status, 'presente');
+});
+
 test('dia passado com batida ímpar = incompleto; 4 batidas = saiu', () => {
   assert.equal(pvStatus({ batidas: ['08:00', '12:00', '13:00'], previsto: PREV, ehHoje: false }).situacao, 'incompleto');
   assert.equal(pvStatus({ batidas: ['08:00', '12:00', '13:00', '17:00'], previsto: PREV, ehHoje: false }).situacao, 'saiu');

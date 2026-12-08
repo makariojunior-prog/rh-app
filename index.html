@@ -326,7 +326,7 @@
     function pvStatus(o){
       var bat=o.batidas||[], n=bat.length, prev=o.previsto||null;
       var tol=o.tolerancia==null?PV_TOLERANCIA:o.tolerancia;
-      var e1=prev?pvMin(prev.e1):null, e2=prev?pvMin(prev.e2):null;
+      var e1=prev?pvMin(prev.e1):null, e2=prev?pvMin(prev.e2):null, s1=prev?pvMin(prev.s1):null;
       if(n===0){
         if(o.ausencia) return {status:o.ausencia};
         if(o.folga) return {status:'folga'};
@@ -343,8 +343,14 @@
       var b1=pvMin(bat[0]);
       if(e1!=null && b1!=null && b1>e1+tol){ r.atrasoMin=b1-e1; r.atrasoTipo='entrada'; }
       if(e2!=null){
+        // Saída e volta do almoço podem ser deslocadas pela demanda do trabalho: o que conta é
+        // respeitar a duração prevista do intervalo (s1→e2), não bater exatamente no horário previsto.
+        var b2=n>=2?pvMin(bat[1]):null;
+        var durPrevista = (b2!=null && s1!=null) ? e2-s1 : null;
         var b3=n>=3?pvMin(bat[2]):null;
-        var volta = b3!=null ? b3-e2 : (n===2 && o.ehHoje && o.agoraMin!=null ? o.agoraMin-e2 : 0);
+        var volta;
+        if(durPrevista!=null) volta = b3!=null ? (b3-b2)-durPrevista : (n===2 && o.ehHoje && o.agoraMin!=null ? (o.agoraMin-b2)-durPrevista : 0);
+        else volta = b3!=null ? b3-e2 : (n===2 && o.ehHoje && o.agoraMin!=null ? o.agoraMin-e2 : 0);
         if(volta>tol && volta>r.atrasoMin){ r.atrasoMin=volta; r.atrasoTipo = b3!=null ? 'almoco' : 'almoco_pendente'; }
       }
       if(r.atrasoMin>0) r.status='atrasado';
@@ -1168,43 +1174,19 @@
         );
       }
 
-      // Respostas de hoje no card de Ausências, atualizadas a cada 30 s.
-      function RespostasWAHoje() {
+      // Mensagens de hoje pelo WhatsApp do RH, para vincular a justificativa ao card de quem de fato
+      // faltou ou se atrasou (um "Ok" ou outra mensagem solta não deve virar justificativa de ninguém).
+      function useMensagensWAHoje() {
         const [mensagens, setMensagens] = React.useState([]);
-        const [aberto, setAberto] = React.useState(null);
         React.useEffect(() => {
           let vivo = true;
           const ler = () => _supa.from('rh_wa_mensagens').select('*').eq('data', toISO(new Date())).order('id').limit(500)
-            .then(({ data }) => { if (vivo) setMensagens(data || []); });
+            .then(({ data }) => { if (vivo) setMensagens((data || []).filter(m => m.origem !== 'teste')); });
           ler();
           const t = setInterval(ler, 30000);
           return () => { vivo = false; clearInterval(t); };
         }, []);
-        const pessoas = {};
-        mensagens.forEach(m => { const k = m.colaborador_id || m.numero; (pessoas[k] = pessoas[k] || []).push(m); });
-        const lista = Object.entries(pessoas).filter(([, ms]) => ms.some(m => m.origem !== 'teste'));
-        const responderam = lista.filter(([, ms]) => ms.some(m => m.direcao === 'recebida'));
-        const aguardando = lista.filter(([, ms]) => ms.some(m => m.origem === 'pergunta' && m.status === 'ok') && !ms.some(m => m.direcao === 'recebida'));
-        if (!responderam.length && !aguardando.length) return null;
-        return (
-          <div style={{marginBottom:8}}>
-            <div style={{fontSize:11,fontWeight:700,color:C.pri,textTransform:'uppercase',letterSpacing:'0.05em',marginBottom:6}}>💬 Justificativas de hoje</div>
-            {responderam.map(([k, ms]) => {
-              const ultima = ms.filter(m => m.direcao === 'recebida').pop();
-              return (
-                <div key={k} style={{border:'1px solid '+C.border,borderRadius:8,padding:'5px 9px',marginBottom:4}}>
-                  <div onClick={()=>setAberto(aberto===k?null:k)} style={{cursor:'pointer'}}>
-                    <strong style={{fontSize:12,color:C.pri}}>{ms[0].nome}</strong>
-                    <div style={{fontSize:12}}>{ultima.texto || (ultima.tipo==='audio'?'🎤 Áudio':ultima.tipo==='imagem'?'🖼️ Imagem':'📄 Documento')}</div>
-                    <div style={{fontSize:10,color:C.muted}}>{new Date(ultima.criado_em).toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'})} · {aberto===k?'fechar':'ver conversa'}</div>
-                  </div>
-                  {aberto===k && <div style={{marginTop:6}}><ListaConversaWA mensagens={ms}/></div>}
-                </div>
-              );
-            })}
-            {aguardando.length>0 && <div style={{fontSize:11,color:C.muted}}>Sem resposta: {aguardando.map(([, ms]) => ms[0].nome).join(', ')}</div>}
-          </div>
-        );
+        return mensagens;
       }
 
       function DashboardPage({ onNavegar, colabAPI, setColabAPI, empresaId }) {
@@ -1235,12 +1217,23 @@
           const comSetor = l => ({ ...l, setor: (colabAPI.find(c=>c.nome===l.nome)||{}).setor || '' });
           return {
             ativo:true, confiavel,
-            // sem leitura recente não dá para afirmar que alguém faltou
-            faltantes: confiavel ? linhas.filter(l=>l.status==='ausente'&&!l.semCpf).map(comSetor) : [],
+            // o Banco de Ponto (📡 Hoje) mostra a mesma lista mesmo sem leitura recente, só com o aviso;
+            // o Dashboard segue a mesma regra, para não divergir do que o RH já confere lá.
+            faltantes: linhas.filter(l=>l.status==='ausente'&&!l.semCpf).map(comSetor),
             atrasados: linhas.filter(l=>l.status==='atrasado').map(comSetor),
           };
         },[pontoHoje, colabAPI]);
         const totalAusentes = ausencias.atestados.length + ausencias.ferias.length + relogio.faltantes.length;
+
+        // Justificativas pelo WhatsApp do RH, casadas por nome com quem de fato faltou/atrasou hoje
+        // (quem só mandou uma mensagem solta, sem estar na lista de faltas/atrasos, não aparece).
+        const mensagensWAHoje = useMensagensWAHoje();
+        const justificativasPorNome = React.useMemo(() => {
+          const mapa = {};
+          mensagensWAHoje.forEach(m => { const k = pvNorm(m.nome); (mapa[k] = mapa[k] || []).push(m); });
+          return mapa;
+        }, [mensagensWAHoje]);
+        const [justAberta, setJustAberta] = React.useState(null);
         const [recrutInfo, setRecrutInfo] = React.useState({novos:0,entrevistas:[]});
         const [campanhasRecrut, setCampanhasRecrut] = React.useState([]);
         const [curriculosPorVaga, setCurriculosPorVaga] = React.useState([]); // [{nome,total,porDia:[7]}]
@@ -1549,13 +1542,13 @@
                 <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:12}}>
                   <div style={tituloDash}>🚨 Ausências</div>
                   <span style={{fontSize:12,color:C.muted}}>
-                    {relogio.ativo&&<>{relogio.confiavel?relogio.faltantes.length:'?'} falta{relogio.faltantes.length!==1?"s":""} · {relogio.atrasados.length} atraso{relogio.atrasados.length!==1?"s":""} · </>}
+                    {relogio.ativo&&<>{relogio.faltantes.length} falta{relogio.faltantes.length!==1?"s":""} · {relogio.atrasados.length} atraso{relogio.atrasados.length!==1?"s":""} · </>}
                     {ausencias.atestados.length} atestado{ausencias.atestados.length!==1?"s":""} · {ausencias.ferias.length} féria{ausencias.ferias.length!==1?"s":""}
                   </span>
                 </div>
                 {relogio.ativo&&!relogio.confiavel&&(
                   <div style={{background:"#FFFBEB",border:"1px solid #FDE68A",borderRadius:9,padding:"8px 12px",marginBottom:12,fontSize:12,color:"#92400E"}}>
-                    ⚠️ Sem leitura recente do relógio: as faltas de hoje não podem ser conferidas agora.
+                    ⚠️ Sem leitura recente do relógio: as faltas abaixo podem estar desatualizadas (confira no Banco de Ponto).
                   </div>
                 )}
                 {[
@@ -1567,17 +1560,31 @@
                   <div key={g.titulo} style={{marginBottom:8}}>
                     <div style={{fontSize:11,fontWeight:700,color:g.cor,textTransform:"uppercase",letterSpacing:"0.05em",marginBottom:8}}>{g.titulo}</div>
                     <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(150px,1fr))",gap:6}}>
-                      {g.lista.map(l=>(
-                        <div key={l.nome} style={{background:g.bg,border:`1.5px solid ${g.borda}`,borderRadius:8,padding:"5px 9px"}}>
-                          <div style={{fontWeight:700,color:C.pri,fontSize:12}}>{l.nome}</div>
-                          {l.setor&&<div style={{fontSize:10,color:C.muted}}>{l.setor}</div>}
-                          <div style={{fontSize:10,color:g.cor,marginTop:1}}>{g.detalhe(l)}</div>
-                        </div>
-                      ))}
+                      {g.lista.map(l=>{
+                        const msgsWA = justificativasPorNome[pvNorm(l.nome)] || [];
+                        const ultimaResposta = msgsWA.filter(m=>m.direcao==='recebida').pop();
+                        const chave = g.titulo+'|'+l.nome;
+                        const expandida = justAberta===chave;
+                        return (
+                          <div key={l.nome} style={{background:g.bg,border:`1.5px solid ${g.borda}`,borderRadius:8,padding:"5px 9px",cursor:msgsWA.length?"pointer":"default"}}
+                               onClick={()=>msgsWA.length&&setJustAberta(expandida?null:chave)}>
+                            <div style={{fontWeight:700,color:C.pri,fontSize:12}}>{l.nome}</div>
+                            {l.setor&&<div style={{fontSize:10,color:C.muted}}>{l.setor}</div>}
+                            <div style={{fontSize:10,color:g.cor,marginTop:1}}>{g.detalhe(l)}</div>
+                            {msgsWA.length>0&&(
+                              <div style={{fontSize:10,color:C.muted,marginTop:4,fontStyle:"italic"}}>
+                                {ultimaResposta
+                                  ? <>💬 "{(ultimaResposta.texto||(ultimaResposta.tipo==='audio'?'🎤 Áudio':ultimaResposta.tipo==='imagem'?'🖼️ Imagem':'📄 Documento')).slice(0,36)}"</>
+                                  : '💬 aguardando resposta'} · {expandida?'fechar':'ver justificativa'}
+                              </div>
+                            )}
+                            {expandida&&<div style={{marginTop:6,cursor:"default"}} onClick={e=>e.stopPropagation()}><ListaConversaWA mensagens={msgsWA}/></div>}
+                          </div>
+                        );
+                      })}
                     </div>
                   </div>
                 ))}
-                <RespostasWAHoje/>
                 {ausencias.retornandoHoje.length>0&&(
                   <div style={{marginBottom:8}}>
                     <div style={{fontSize:11,fontWeight:800,color:C.green,textTransform:"uppercase",letterSpacing:"0.06em",marginBottom:8}}>🔔 Retorno esperado HOJE — confirmar presença!</div>

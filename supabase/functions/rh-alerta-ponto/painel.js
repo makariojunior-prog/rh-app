@@ -44,7 +44,7 @@
     function pvStatus(o){
       var bat=o.batidas||[], n=bat.length, prev=o.previsto||null;
       var tol=o.tolerancia==null?PV_TOLERANCIA:o.tolerancia;
-      var e1=prev?pvMin(prev.e1):null, e2=prev?pvMin(prev.e2):null;
+      var e1=prev?pvMin(prev.e1):null, e2=prev?pvMin(prev.e2):null, s1=prev?pvMin(prev.s1):null;
       if(n===0){
         if(o.ausencia) return {status:o.ausencia};
         if(o.folga) return {status:'folga'};
@@ -61,8 +61,14 @@
       var b1=pvMin(bat[0]);
       if(e1!=null && b1!=null && b1>e1+tol){ r.atrasoMin=b1-e1; r.atrasoTipo='entrada'; }
       if(e2!=null){
+        // Saída e volta do almoço podem ser deslocadas pela demanda do trabalho: o que conta é
+        // respeitar a duração prevista do intervalo (s1→e2), não bater exatamente no horário previsto.
+        var b2=n>=2?pvMin(bat[1]):null;
+        var durPrevista = (b2!=null && s1!=null) ? e2-s1 : null;
         var b3=n>=3?pvMin(bat[2]):null;
-        var volta = b3!=null ? b3-e2 : (n===2 && o.ehHoje && o.agoraMin!=null ? o.agoraMin-e2 : 0);
+        var volta;
+        if(durPrevista!=null) volta = b3!=null ? (b3-b2)-durPrevista : (n===2 && o.ehHoje && o.agoraMin!=null ? (o.agoraMin-b2)-durPrevista : 0);
+        else volta = b3!=null ? b3-e2 : (n===2 && o.ehHoje && o.agoraMin!=null ? o.agoraMin-e2 : 0);
         if(volta>tol && volta>r.atrasoMin){ r.atrasoMin=volta; r.atrasoTipo = b3!=null ? 'almoco' : 'almoco_pendente'; }
       }
       if(r.atrasoMin>0) r.status='atrasado';
