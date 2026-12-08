@@ -1299,19 +1299,34 @@
         const temCampoNasc = colabAPI.some(c => getNasc(c));
         const mesAtual = hoje.getMonth() + 1;
 
-        const aniversariantes = colabAPI.map(c => {
-          const nasc = getNasc(c);
-          if (!nasc) return null;
-          let dia, mes;
-          if (nasc.includes("/")) { const p = nasc.split("/"); dia = +p[0]; mes = +p[1]; }
-          else if (nasc.includes("-")) { const p = nasc.split("-"); mes = +p[1]; dia = +p[2]; }
-          else return null;
-          if (!dia || !mes || mes > 12 || dia > 31) return null;
-          let anivRef = new Date(hoje.getFullYear(), mes-1, dia, 12, 0, 0);
-          let diff = diffDias(anivRef);
-          if (diff < -1 && mes !== mesAtual) { anivRef = new Date(hoje.getFullYear()+1, mes-1, dia, 12, 0, 0); diff = diffDias(anivRef); }
-          return { nome: c.nome || c.NOME || "", funcao: c.funcao || "", dia, mes, diff };
-        }).filter(Boolean).sort((a,b) => a.diff - b.diff);
+        // Nascimento e tempo de casa (a partir de 5 anos) na mesma lista.
+        const lerData = txt => {
+          const t = String(txt || "").trim();
+          let dia, mes, ano;
+          if (t.includes("/")) [dia, mes, ano] = t.split("/").map(Number);
+          else if (t.includes("-")) [ano, mes, dia] = t.slice(0,10).split("-").map(Number);
+          return dia >= 1 && dia <= 31 && mes >= 1 && mes <= 12 ? { dia, mes, ano } : null;
+        };
+        const proximaData = ({ dia, mes }) => {
+          let ref = new Date(hoje.getFullYear(), mes-1, dia, 12, 0, 0);
+          let diff = diffDias(ref);
+          if (diff < -1 && mes !== mesAtual) { ref = new Date(hoje.getFullYear()+1, mes-1, dia, 12, 0, 0); diff = diffDias(ref); }
+          return { diff, anoRef: ref.getFullYear() };
+        };
+        const aniversariantes = colabAPI.flatMap(c => {
+          const base = { nome: c.nome || c.NOME || "", funcao: c.funcao || "" };
+          const lista = [];
+          const nasc = lerData(getNasc(c));
+          if (nasc) lista.push({ ...base, dia: nasc.dia, mes: nasc.mes, diff: proximaData(nasc).diff });
+          const adm = lerData(c.admissao);
+          if (adm && adm.ano) {
+            const { diff, anoRef } = proximaData(adm);
+            const anos = anoRef - adm.ano;
+            if (anos >= 5) lista.push({ ...base, dia: adm.dia, mes: adm.mes, diff, anosCasa: anos });
+          }
+          return lista;
+        }).sort((a,b) => a.diff - b.diff);
+        const subAniv = a => a.anosCasa ? <strong style={{color:C.green}}>🏆 {a.anosCasa} anos de casa</strong> : a.funcao;
 
         // Limites de semana: usa domingo como fim de semana
         const dow = hoje.getDay(); // 0=Dom, 1=Seg, ..., 6=Sáb
@@ -1380,6 +1395,9 @@
         })();
 
         const semDados = colabAPI.length === 0;
+        // Cartões compactos do Dashboard (o restante do app mantém o padrão)
+        const cardDash = {...s.card, padding:"12px 14px", marginBottom:0};
+        const tituloDash = {...s.cardTitle, marginBottom:8, fontSize:12};
 
         return (
           <div>
@@ -1392,7 +1410,7 @@
 
             {/* ---- KPI CARDS ---- */}
             {(colabAPI.length > 0 || kpis.ouvidoriaNovas > 0) && (
-              <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(175px,1fr))",gap:12,marginBottom:20}}>
+              <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(150px,1fr))",gap:8,marginBottom:12}}>
                 {[
                   { icon:"👥", valor:colabAPI.length, label:"Colaboradores ativos", cor:C.pri, bg:"var(--c-cream)" },
                   { icon:"🏥", valor:totalAusentes, label:"Ausentes hoje", cor:totalAusentes>0?C.danger:C.green, bg:totalAusentes>0?"#FEF2F2":"#F0FDF4" },
@@ -1400,10 +1418,10 @@
                   { icon:"📥", valor:curriculosPorDia.reduce((t,d)=>t+d.n,0), label:"Currículos novos (7 dias)", cor:C.green, bg:C.greenBg },
                   { icon:"📢", valor:kpis.ouvidoriaNovas, label:kpis.ouvidoriaNovas>0?`Ouvidoria (${kpis.ouvidoriaNovas===1?'nova':'novas'}) →`:"Ouvidoria (em dia) →", cor:kpis.ouvidoriaNovas>0?C.danger:C.green, bg:kpis.ouvidoriaNovas>0?"#FEF2F2":"#F0FDF4", destino:"ouvidoria", destaque:kpis.ouvidoriaNovas>0 },
                 ].map((k,i)=>(
-                  <div key={i} onClick={k.destino&&onNavegar?()=>onNavegar(k.destino):undefined} role={k.destino?"button":undefined} tabIndex={k.destino?0:undefined} onKeyDown={k.destino&&onNavegar?(e=>{if(e.key==="Enter"||e.key===" ")onNavegar(k.destino);}):undefined} style={{background:k.bg,borderRadius:10,padding:"14px 16px",border:k.destaque?`1.5px solid ${C.danger}`:`1px solid ${C.border}`,display:"flex",alignItems:"center",gap:12,cursor:k.destino&&onNavegar?"pointer":"default"}}>
-                    <div style={{fontSize:24,lineHeight:1}}>{k.icon}</div>
+                  <div key={i} onClick={k.destino&&onNavegar?()=>onNavegar(k.destino):undefined} role={k.destino?"button":undefined} tabIndex={k.destino?0:undefined} onKeyDown={k.destino&&onNavegar?(e=>{if(e.key==="Enter"||e.key===" ")onNavegar(k.destino);}):undefined} style={{background:k.bg,borderRadius:10,padding:"8px 12px",border:k.destaque?`1.5px solid ${C.danger}`:`1px solid ${C.border}`,display:"flex",alignItems:"center",gap:12,cursor:k.destino&&onNavegar?"pointer":"default"}}>
+                    <div style={{fontSize:18,lineHeight:1}}>{k.icon}</div>
                     <div>
-                      <div style={{fontSize:22,fontWeight:900,color:k.cor,lineHeight:1}}>{k.valor}</div>
+                      <div style={{fontSize:18,fontWeight:900,color:k.cor,lineHeight:1}}>{k.valor}</div>
                       <div style={{fontSize:11,color:C.muted,marginTop:3,lineHeight:1.3}}>{k.label}</div>
                     </div>
                   </div>
@@ -1422,15 +1440,15 @@
             )}
 
             {docsPendentes.length>0&&(
-              <div style={{...s.card,border:"1.5px solid #FCD34D",background:"#FFFBEB",marginBottom:18}}>
+              <div style={{...cardDash,border:"1.5px solid #FCD34D",background:"#FFFBEB",marginBottom:12}}>
                 <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:10}}>
-                  <div style={s.cardTitle}>📁 Documentos de admissão pendentes</div>
+                  <div style={tituloDash}>📁 Documentos de admissão pendentes</div>
                   <span style={{fontSize:12,color:"#92400E",fontWeight:700}}>{docsPendentes.length} colaborador{docsPendentes.length!==1?"es":""} · novas admissões</span>
                 </div>
-                <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(260px,1fr))",gap:8}}>
+                <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(220px,1fr))",gap:6}}>
                   {docsPendentes.map(c=>(
-                    <div key={c.id} style={{background:"#fff",border:"1px solid #FDE68A",borderRadius:9,padding:"10px 13px"}}>
-                      <div style={{fontWeight:700,color:C.pri,fontSize:13}}>{c.nome}</div>
+                    <div key={c.id} style={{background:"#fff",border:"1px solid #FDE68A",borderRadius:8,padding:"5px 9px"}}>
+                      <div style={{fontWeight:700,color:C.pri,fontSize:12}}>{c.nome}</div>
                       <div style={{fontSize:10,color:C.muted}}>{c.funcao||'—'} · admissão {fmtDate(c.admissao)}</div>
                       <div style={{fontSize:11,color:"#B45309",marginTop:5}}>Faltam ({c.faltam.length}): {c.faltam.join(', ')}</div>
                     </div>
@@ -1440,12 +1458,12 @@
               </div>
             )}
 
-            <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:18,marginBottom:18}}>
+            <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(340px,1fr))",gap:12,marginBottom:12,alignItems:"start"}}>
 
               {/* ---- AUSÊNCIAS ---- */}
-              <div style={s.card}>
+              <div style={cardDash}>
                 <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:12}}>
-                  <div style={s.cardTitle}>🚨 Ausências</div>
+                  <div style={tituloDash}>🚨 Ausências</div>
                   <span style={{fontSize:12,color:C.muted}}>
                     {relogio.ativo&&<>{relogio.confiavel?relogio.faltantes.length:'?'} falta{relogio.faltantes.length!==1?"s":""} · {relogio.atrasados.length} atraso{relogio.atrasados.length!==1?"s":""} · </>}
                     {ausencias.atestados.length} atestado{ausencias.atestados.length!==1?"s":""} · {ausencias.ferias.length} féria{ausencias.ferias.length!==1?"s":""}
@@ -1462,24 +1480,24 @@
                   { titulo:"🟠 Atrasos hoje", lista:relogio.atrasados, cor:"#92400E", bg:"#FFFBEB", borda:"#FDE68A",
                     detalhe:l=>`${l.atrasoTipo==='entrada'?`chegou ${l.batidas[0]}`:l.atrasoTipo==='almoco'?`voltou do almoço ${l.batidas[2]}`:'ainda no almoço'} · +${l.atrasoMin} min` },
                 ].filter(g=>g.lista.length>0).map(g=>(
-                  <div key={g.titulo} style={{marginBottom:14}}>
+                  <div key={g.titulo} style={{marginBottom:8}}>
                     <div style={{fontSize:11,fontWeight:700,color:g.cor,textTransform:"uppercase",letterSpacing:"0.05em",marginBottom:8}}>{g.titulo}</div>
-                    <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(180px,1fr))",gap:8}}>
+                    <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(150px,1fr))",gap:6}}>
                       {g.lista.map(l=>(
-                        <div key={l.nome} style={{background:g.bg,border:`1.5px solid ${g.borda}`,borderRadius:9,padding:"10px 13px"}}>
-                          <div style={{fontWeight:700,color:C.pri,fontSize:13}}>{l.nome}</div>
+                        <div key={l.nome} style={{background:g.bg,border:`1.5px solid ${g.borda}`,borderRadius:8,padding:"5px 9px"}}>
+                          <div style={{fontWeight:700,color:C.pri,fontSize:12}}>{l.nome}</div>
                           {l.setor&&<div style={{fontSize:10,color:C.muted}}>{l.setor}</div>}
-                          <div style={{fontSize:11,color:g.cor,marginTop:4}}>{g.detalhe(l)}</div>
+                          <div style={{fontSize:10,color:g.cor,marginTop:1}}>{g.detalhe(l)}</div>
                         </div>
                       ))}
                     </div>
                   </div>
                 ))}
                 {ausencias.retornandoHoje.length>0&&(
-                  <div style={{marginBottom:14}}>
+                  <div style={{marginBottom:8}}>
                     <div style={{fontSize:11,fontWeight:800,color:C.green,textTransform:"uppercase",letterSpacing:"0.06em",marginBottom:8}}>🔔 Retorno esperado HOJE — confirmar presença!</div>
                     {ausencias.retornandoHoje.map((a,i)=>(
-                      <div key={i} style={{background:"#E8F5EE",border:`2px solid ${C.green}`,borderRadius:10,padding:"10px 14px",marginBottom:6,display:"flex",alignItems:"center",gap:12}}>
+                      <div key={i} style={{background:"#E8F5EE",border:`2px solid ${C.green}`,borderRadius:10,padding:"6px 10px",marginBottom:4,display:"flex",alignItems:"center",gap:12}}>
                         <div style={{flex:1}}>
                           <div style={{fontWeight:800,color:C.pri,fontSize:13}}>{a.nome}</div>
                           <div style={{fontSize:11,color:C.muted,marginTop:2}}>
@@ -1492,15 +1510,15 @@
                   </div>
                 )}
                 {ausencias.atestados.length>0&&(
-                  <div style={{marginBottom:14}}>
+                  <div style={{marginBottom:8}}>
                     <div style={{fontSize:11,fontWeight:700,color:"#C2410C",textTransform:"uppercase",letterSpacing:"0.05em",marginBottom:8}}>🏥 Atestados em andamento</div>
-                    <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(180px,1fr))",gap:8}}>
+                    <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(150px,1fr))",gap:6}}>
                       {ausencias.atestados.map((a,i)=>(
-                        <div key={i} style={{background:"#FFF7ED",border:"1.5px solid #FED7AA",borderRadius:9,padding:"10px 13px"}}>
-                          <div style={{fontWeight:700,color:C.pri,fontSize:13}}>{a.nome}</div>
+                        <div key={i} style={{background:"#FFF7ED",border:"1.5px solid #FED7AA",borderRadius:8,padding:"5px 9px"}}>
+                          <div style={{fontWeight:700,color:C.pri,fontSize:12}}>{a.nome}</div>
                           {a.setor&&a.setor!=='Não informado'&&<div style={{fontSize:10,color:C.muted}}>{a.setor}</div>}
                           {a.cid&&<div style={{fontSize:11,color:"#C2410C",marginTop:4}}>CID: {a.cid}</div>}
-                          <div style={{fontSize:11,color:C.muted,marginTop:4}}>
+                          <div style={{fontSize:10,color:C.muted,marginTop:1}}>
                             {a.inicio&&<span>de {new Date(a.inicio+'T12:00:00').toLocaleDateString('pt-BR')} </span>}
                             até <strong>{new Date(a.fim+'T12:00:00').toLocaleDateString('pt-BR')}</strong>
                           </div>
@@ -1512,12 +1530,12 @@
                 {ausencias.ferias.length>0&&(
                   <div style={{marginBottom:6}}>
                     <div style={{fontSize:11,fontWeight:700,color:"#1D4ED8",textTransform:"uppercase",letterSpacing:"0.05em",marginBottom:8}}>🏖️ Férias em andamento</div>
-                    <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(180px,1fr))",gap:8}}>
+                    <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(150px,1fr))",gap:6}}>
                       {ausencias.ferias.map((f,i)=>(
-                        <div key={i} style={{background:"#EFF6FF",border:"1.5px solid #BFDBFE",borderRadius:9,padding:"10px 13px"}}>
-                          <div style={{fontWeight:700,color:C.pri,fontSize:13}}>{f.nome}</div>
+                        <div key={i} style={{background:"#EFF6FF",border:"1.5px solid #BFDBFE",borderRadius:8,padding:"5px 9px"}}>
+                          <div style={{fontWeight:700,color:C.pri,fontSize:12}}>{f.nome}</div>
                           {f.setor&&f.setor!=='Não informado'&&<div style={{fontSize:10,color:C.muted}}>{f.setor}</div>}
-                          <div style={{fontSize:11,color:C.muted,marginTop:4}}>
+                          <div style={{fontSize:10,color:C.muted,marginTop:1}}>
                             {f.inicio&&<span>de {new Date(f.inicio+'T12:00:00').toLocaleDateString('pt-BR')} </span>}
                             até <strong>{new Date(f.fim+'T12:00:00').toLocaleDateString('pt-BR')}</strong>
                           </div>
@@ -1531,8 +1549,176 @@
                 )}
               </div>
 
+              {/* ---- EXPERIÊNCIAS ---- */}
+              <div style={cardDash}>
+                <div style={tituloDash}>🆕 Períodos de Experiência</div>
+
+                {experiencias.length > 0 ? (
+                  <div>
+                    {experiencias.filter(e => e.diff === 0).map((e,i) => (
+                      <div key={i} style={{background:"#FEE2E2",border:`2px solid ${C.danger}`,borderRadius:9,padding:"6px 10px",marginBottom:6}}>
+                        <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start"}}>
+                          <div>
+                            <div style={{fontWeight:800,color:C.danger,fontSize:13}}>{e.nome}</div>
+                            {e.funcao && <div style={{fontSize:10,color:"#991B1B",marginTop:1}}>{e.funcao}</div>}
+                          </div>
+                          <div style={{background:C.danger,color:"#fff",borderRadius:5,padding:"2px 8px",fontSize:10,fontWeight:800,whiteSpace:"nowrap"}}>🔔 Vence hoje</div>
+                        </div>
+                        <div style={{fontSize:11,color:"#7F1D1D",marginTop:6}}>Experiência de <strong>{e.tipo}</strong> · {fmtDate(e.iso)}</div>
+                      </div>
+                    ))}
+
+                    {experiencias.filter(e => e.diff > 0 && e.diff <= 7).length > 0 && (
+                      <div style={{marginBottom:10}}>
+                        <div style={{fontSize:11,fontWeight:700,color:C.amber,textTransform:"uppercase",letterSpacing:"0.06em",marginBottom:8}}>⚠️ Próximos 7 dias</div>
+                        {experiencias.filter(e => e.diff > 0 && e.diff <= 7).map((e,i) => (
+                          <div key={i} style={{display:"flex",alignItems:"center",gap:10,padding:"3px 0",borderBottom:`1px solid ${C.border}`}}>
+                            <div style={{background:C.amberBg,border:`1px solid ${C.amber}`,borderRadius:6,padding:"3px 8px",fontSize:10,fontWeight:800,color:C.amber,flexShrink:0}}>{e.tipo}</div>
+                            <div style={{flex:1}}>
+                              <div style={{fontWeight:700,fontSize:12,color:C.text}}>{e.nome}</div>
+                              {e.funcao && <div style={{fontSize:10,color:C.muted}}>{e.funcao}</div>}
+                            </div>
+                            <div style={{textAlign:"right",flexShrink:0}}>
+                              <div style={{fontSize:11,fontWeight:800,color:C.amber}}>Em {e.diff} dia{e.diff>1?"s":""}</div>
+                              <div style={{fontSize:10,color:C.muted}}>{fmtDate(e.iso)}</div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {experiencias.filter(e => e.diff > 7).length > 0 && (
+                      <div>
+                        <div style={{fontSize:11,fontWeight:700,color:C.muted,textTransform:"uppercase",letterSpacing:"0.06em",marginBottom:8}}>Próximos 30 dias</div>
+                        {experiencias.filter(e => e.diff > 7).map((e,i) => (
+                          <div key={i} style={{display:"flex",alignItems:"center",gap:10,padding:"3px 0",borderBottom:`1px solid ${C.border}`}}>
+                            <div style={{background:C.rowAlt,border:`1px solid ${C.border}`,borderRadius:6,padding:"3px 7px",fontSize:10,fontWeight:700,color:C.muted,flexShrink:0}}>{e.tipo}</div>
+                            <div style={{flex:1,minWidth:0,fontSize:12,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}} title={`${e.nome} — ${e.funcao||''}`}>
+                              <span style={{fontWeight:600,color:C.text}}>{e.nome}</span>
+                              {e.funcao && <span style={{fontSize:10,color:C.muted}}> · {e.funcao}</span>}
+                            </div>
+                            <div style={{fontSize:10,color:C.muted,whiteSpace:"nowrap",flexShrink:0}}>{fmtDate(e.iso)} · em {e.diff} dias</div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div style={{color:C.muted,fontSize:13,textAlign:"center",padding:"24px 0"}}>
+                    {colabAPI.length === 0
+                      ? "Sem colaboradores carregados."
+                      : "Nenhum período de experiência vencendo nos próximos 30 dias."
+                    }
+                  </div>
+                )}
+              </div>
+
+            </div>
+
+            <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(340px,1fr))",gap:12,marginBottom:12,alignItems:"start"}}>
+
+              {/* ---- ANIVERSARIANTES ---- */}
+              <div style={cardDash}>
+                <div style={tituloDash}>🎂 Aniversariantes — {MESES_FULL[mesAtual-1]}</div>
+
+                {anivHoje.length > 0 && (
+                  <div style={{marginBottom:8}}>
+                    <div style={{fontSize:11,fontWeight:800,color:"#B45309",textTransform:"uppercase",letterSpacing:"0.06em",marginBottom:8}}>🎉 Hoje!</div>
+                    {anivHoje.map((a,i) => (
+                      <div key={i} style={{background:"#FFF3CD",border:"2px solid #F59E0B",borderRadius:10,padding:"6px 10px",marginBottom:4,display:"flex",alignItems:"center",gap:12}}>
+                        <div style={{fontSize:22,lineHeight:1}}>{a.anosCasa?"🏆":"🎂"}</div>
+                        <div>
+                          <div style={{fontWeight:800,color:C.pri,fontSize:14}}>{a.nome}</div>
+                          {subAniv(a) && <div style={{fontSize:11,color:C.muted,marginTop:2}}>{subAniv(a)}</div>}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {anivEstaSemana.length > 0 && (
+                  <div style={{marginBottom:12}}>
+                    <div style={{fontSize:11,fontWeight:700,color:C.pri,textTransform:"uppercase",letterSpacing:"0.06em",marginBottom:8,borderBottom:`1px solid ${C.border}`,paddingBottom:4}}>Esta semana</div>
+                    {anivEstaSemana.map((a,i) => (
+                      <div key={i} style={{display:"flex",alignItems:"center",gap:10,padding:"3px 0",borderBottom:`1px solid ${C.border}`}}>
+                        <div style={{width:30,height:30,borderRadius:8,background:"#FFF8E7",border:`1px solid ${C.amber}40`,display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",flexShrink:0}}>
+                          <div style={{fontSize:14,fontWeight:800,color:C.amber,lineHeight:1}}>{a.dia}</div>
+                          <div style={{fontSize:9,color:C.amber,fontWeight:700}}>{MESES[a.mes-1]}</div>
+                        </div>
+                        <div style={{flex:1}}>
+                          <div style={{fontWeight:700,fontSize:12,color:C.text}}>{a.nome}</div>
+                          {subAniv(a) && <div style={{fontSize:11,color:C.muted}}>{subAniv(a)}</div>}
+                        </div>
+                        <div style={{fontSize:11,color:C.acc,fontWeight:700,whiteSpace:"nowrap"}}>Em {a.diff} dia{a.diff>1?"s":""}</div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {anivProxSemana.length > 0 && (
+                  <div style={{marginBottom:12}}>
+                    <div style={{fontSize:11,fontWeight:700,color:C.muted,textTransform:"uppercase",letterSpacing:"0.06em",marginBottom:8,borderBottom:`1px solid ${C.border}`,paddingBottom:4}}>Próxima semana</div>
+                    {anivProxSemana.map((a,i) => (
+                      <div key={i} style={{display:"flex",alignItems:"center",gap:10,padding:"3px 0",borderBottom:`1px solid ${C.border}`}}>
+                        <div style={{width:30,height:30,borderRadius:7,background:C.rowAlt,border:`1px solid ${C.border}`,display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",flexShrink:0}}>
+                          <div style={{fontSize:13,fontWeight:800,color:C.pri,lineHeight:1}}>{a.dia}</div>
+                          <div style={{fontSize:9,color:C.muted,fontWeight:700}}>{MESES[a.mes-1]}</div>
+                        </div>
+                        <div style={{flex:1}}>
+                          <div style={{fontWeight:600,fontSize:12,color:C.text}}>{a.nome}</div>
+                          {subAniv(a) && <div style={{fontSize:10,color:C.muted}}>{subAniv(a)}</div>}
+                        </div>
+                        <div style={{fontSize:10,color:C.muted,whiteSpace:"nowrap"}}>Em {a.diff} dias</div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {anivDoMes.length > 0 && (
+                  <div>
+                    <div style={{fontSize:11,fontWeight:700,color:C.muted,textTransform:"uppercase",letterSpacing:"0.06em",marginBottom:8,borderBottom:`1px solid ${C.border}`,paddingBottom:4}}>Outros deste mês</div>
+                    {anivDoMes.map((a,i) => (
+                      <div key={i} style={{display:"flex",alignItems:"center",gap:10,padding:"2px 0",borderBottom:`1px solid ${C.border}`,opacity:0.75}}>
+                        <div style={{width:30,height:30,borderRadius:6,background:"#F3F4F6",border:`1px solid ${C.border}`,display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",flexShrink:0}}>
+                          <div style={{fontSize:12,fontWeight:800,color:C.muted,lineHeight:1}}>{a.dia}</div>
+                          <div style={{fontSize:9,color:C.muted,fontWeight:700}}>{MESES[a.mes-1]}</div>
+                        </div>
+                        <div style={{flex:1}}>
+                          <div style={{fontWeight:600,fontSize:12,color:C.text}}>{a.nome}</div>
+                          {subAniv(a) && <div style={{fontSize:10,color:C.muted}}>{subAniv(a)}</div>}
+                        </div>
+                        <div style={{fontSize:10,color:C.muted,whiteSpace:"nowrap"}}>Dia {a.dia}</div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {anivHoje.length === 0 && anivEstaSemana.length === 0 && anivProxSemana.length === 0 && anivDoMes.length === 0 && (
+                  <div style={{fontSize:13,textAlign:"center",padding:"16px 0",lineHeight:1.8}}>
+                    {!temCampoNasc && colabAPI.length > 0 ? (
+                      <div style={{...s.warnBox,textAlign:"left",marginBottom:0}}>
+                        <div style={{fontWeight:800,marginBottom:6}}>⚠️ Campo <code>nascimento</code> não encontrado nos dados carregados.</div>
+                        <div style={{fontSize:12,marginBottom:10}}>
+                          Isso acontece quando o GAS foi atualizado mas os colaboradores ainda não foram recarregados, ou quando a nova versão do script ainda não foi implantada.
+                        </div>
+                        <div style={{fontSize:12,marginBottom:10}}>
+                          <strong>Campos disponíveis no cadastro:</strong>{" "}
+                          <code style={{fontSize:11}}>{colabAPI.length > 0 ? Object.keys(colabAPI[0]).join(", ") : "—"}</code>
+                        </div>
+                        <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
+                          <button onClick={()=>window.location.reload()} style={{...s.btn,fontSize:12,padding:"6px 14px"}}>🔄 Atualizar dados</button>
+                          {onNavegar && <button onClick={()=>onNavegar("folha")} style={{...s.btnOutline,fontSize:12,padding:"6px 14px"}}>Ir para Folha e recarregar →</button>}
+                        </div>
+                      </div>
+                    ) : (
+                      <span style={{color:C.muted}}>Nenhum aniversariante este mês.</span>
+                    )}
+                  </div>
+                )}
+              </div>
+
               {/* ---- RECRUTAMENTO ---- */}
-              <div style={s.card}>
+              <div style={cardDash}>
                 <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:12}}>
                   <div style={{fontWeight:700,color:C.pri,fontSize:13,textTransform:'uppercase',letterSpacing:'0.05em'}}>🧑‍💼 Recrutamento</div>
                   <button onClick={()=>onNavegar('recrutamento')} style={{background:'none',border:'none',color:C.pri,fontSize:12,cursor:'pointer',fontWeight:600}}>Ver tudo →</button>
@@ -1543,7 +1729,7 @@
                   const cor = urgente ? C.amber : C.green;
                   const txtPrazo = d===null ? 'sem data de término' : d<=0 ? 'termina hoje' : d===1 ? 'falta 1 dia' : `faltam ${d} dias`;
                   return (
-                    <div key={c.id} style={{background:urgente?C.amberBg:C.greenBg,border:`1px solid ${cor}`,borderRadius:8,padding:'10px 14px',marginBottom:10,display:'flex',alignItems:'center',gap:10}}>
+                    <div key={c.id} style={{background:urgente?C.amberBg:C.greenBg,border:`1px solid ${cor}`,borderRadius:8,padding:'6px 10px',marginBottom:6,display:'flex',alignItems:'center',gap:10}}>
                       <span style={{fontSize:20}}>📢</span>
                       <div style={{flex:1,minWidth:0}}>
                         <div style={{fontWeight:700,fontSize:13,color:C.pri}} title={c.nome}>Divulgação de vagas no ar</div>
@@ -1602,7 +1788,7 @@
                   </div>
                 )}
                 {recrutInfo.novos>0&&(
-                  <div style={{background:'#EFF6FF',border:'1px solid #BFDBFE',borderRadius:8,padding:'10px 14px',marginBottom:10,display:'flex',alignItems:'center',gap:10}}>
+                  <div style={{background:'#EFF6FF',border:'1px solid #BFDBFE',borderRadius:8,padding:'6px 10px',marginBottom:6,display:'flex',alignItems:'center',gap:10}}>
                     <span style={{fontSize:20}}>📋</span>
                     <div>
                       <div style={{fontWeight:700,fontSize:13,color:'#1D4ED8'}}>{recrutInfo.novos} currículo{recrutInfo.novos!==1?'s':''} novo{recrutInfo.novos!==1?'s':''}</div>
@@ -1627,177 +1813,6 @@
                 )}
                 {recrutInfo.novos===0&&recrutInfo.entrevistas.length===0&&campanhasRecrut.length===0&&(
                   <div style={{color:C.muted,fontSize:13}}>Nenhum currículo novo ou entrevista nos próximos 7 dias.</div>
-                )}
-              </div>
-
-            </div>
-
-            <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:18,marginBottom:18}}>
-
-              {/* ---- ANIVERSARIANTES ---- */}
-              <div style={s.card}>
-                <div style={s.cardTitle}>🎂 Aniversariantes — {MESES_FULL[mesAtual-1]}</div>
-
-                {anivHoje.length > 0 && (
-                  <div style={{marginBottom:14}}>
-                    <div style={{fontSize:11,fontWeight:800,color:"#B45309",textTransform:"uppercase",letterSpacing:"0.06em",marginBottom:8}}>🎉 Hoje!</div>
-                    {anivHoje.map((a,i) => (
-                      <div key={i} style={{background:"#FFF3CD",border:"2px solid #F59E0B",borderRadius:10,padding:"11px 14px",marginBottom:6,display:"flex",alignItems:"center",gap:12}}>
-                        <div style={{fontSize:32,lineHeight:1}}>🎂</div>
-                        <div>
-                          <div style={{fontWeight:800,color:C.pri,fontSize:14}}>{a.nome}</div>
-                          {a.funcao && <div style={{fontSize:11,color:C.muted,marginTop:2}}>{a.funcao}</div>}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                {anivEstaSemana.length > 0 && (
-                  <div style={{marginBottom:12}}>
-                    <div style={{fontSize:11,fontWeight:700,color:C.pri,textTransform:"uppercase",letterSpacing:"0.06em",marginBottom:8,borderBottom:`1px solid ${C.border}`,paddingBottom:4}}>Esta semana</div>
-                    {anivEstaSemana.map((a,i) => (
-                      <div key={i} style={{display:"flex",alignItems:"center",gap:10,padding:"7px 0",borderBottom:`1px solid ${C.border}`}}>
-                        <div style={{width:38,height:38,borderRadius:8,background:"#FFF8E7",border:`1px solid ${C.amber}40`,display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",flexShrink:0}}>
-                          <div style={{fontSize:14,fontWeight:800,color:C.amber,lineHeight:1}}>{a.dia}</div>
-                          <div style={{fontSize:9,color:C.amber,fontWeight:700}}>{MESES[a.mes-1]}</div>
-                        </div>
-                        <div style={{flex:1}}>
-                          <div style={{fontWeight:700,fontSize:12,color:C.text}}>{a.nome}</div>
-                          {a.funcao && <div style={{fontSize:11,color:C.muted}}>{a.funcao}</div>}
-                        </div>
-                        <div style={{fontSize:11,color:C.acc,fontWeight:700,whiteSpace:"nowrap"}}>Em {a.diff} dia{a.diff>1?"s":""}</div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                {anivProxSemana.length > 0 && (
-                  <div style={{marginBottom:12}}>
-                    <div style={{fontSize:11,fontWeight:700,color:C.muted,textTransform:"uppercase",letterSpacing:"0.06em",marginBottom:8,borderBottom:`1px solid ${C.border}`,paddingBottom:4}}>Próxima semana</div>
-                    {anivProxSemana.map((a,i) => (
-                      <div key={i} style={{display:"flex",alignItems:"center",gap:10,padding:"6px 0",borderBottom:`1px solid ${C.border}`}}>
-                        <div style={{width:36,height:36,borderRadius:7,background:C.rowAlt,border:`1px solid ${C.border}`,display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",flexShrink:0}}>
-                          <div style={{fontSize:13,fontWeight:800,color:C.pri,lineHeight:1}}>{a.dia}</div>
-                          <div style={{fontSize:9,color:C.muted,fontWeight:700}}>{MESES[a.mes-1]}</div>
-                        </div>
-                        <div style={{flex:1}}>
-                          <div style={{fontWeight:600,fontSize:12,color:C.text}}>{a.nome}</div>
-                          {a.funcao && <div style={{fontSize:10,color:C.muted}}>{a.funcao}</div>}
-                        </div>
-                        <div style={{fontSize:10,color:C.muted,whiteSpace:"nowrap"}}>Em {a.diff} dias</div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                {anivDoMes.length > 0 && (
-                  <div>
-                    <div style={{fontSize:11,fontWeight:700,color:C.muted,textTransform:"uppercase",letterSpacing:"0.06em",marginBottom:8,borderBottom:`1px solid ${C.border}`,paddingBottom:4}}>Outros deste mês</div>
-                    {anivDoMes.map((a,i) => (
-                      <div key={i} style={{display:"flex",alignItems:"center",gap:10,padding:"5px 0",borderBottom:`1px solid ${C.border}`,opacity:0.75}}>
-                        <div style={{width:34,height:34,borderRadius:6,background:"#F3F4F6",border:`1px solid ${C.border}`,display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",flexShrink:0}}>
-                          <div style={{fontSize:12,fontWeight:800,color:C.muted,lineHeight:1}}>{a.dia}</div>
-                          <div style={{fontSize:9,color:C.muted,fontWeight:700}}>{MESES[a.mes-1]}</div>
-                        </div>
-                        <div style={{flex:1}}>
-                          <div style={{fontWeight:600,fontSize:12,color:C.text}}>{a.nome}</div>
-                          {a.funcao && <div style={{fontSize:10,color:C.muted}}>{a.funcao}</div>}
-                        </div>
-                        <div style={{fontSize:10,color:C.muted,whiteSpace:"nowrap"}}>Dia {a.dia}</div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                {anivHoje.length === 0 && anivEstaSemana.length === 0 && anivProxSemana.length === 0 && anivDoMes.length === 0 && (
-                  <div style={{fontSize:13,textAlign:"center",padding:"16px 0",lineHeight:1.8}}>
-                    {!temCampoNasc && colabAPI.length > 0 ? (
-                      <div style={{...s.warnBox,textAlign:"left",marginBottom:0}}>
-                        <div style={{fontWeight:800,marginBottom:6}}>⚠️ Campo <code>nascimento</code> não encontrado nos dados carregados.</div>
-                        <div style={{fontSize:12,marginBottom:10}}>
-                          Isso acontece quando o GAS foi atualizado mas os colaboradores ainda não foram recarregados, ou quando a nova versão do script ainda não foi implantada.
-                        </div>
-                        <div style={{fontSize:12,marginBottom:10}}>
-                          <strong>Campos disponíveis no cadastro:</strong>{" "}
-                          <code style={{fontSize:11}}>{colabAPI.length > 0 ? Object.keys(colabAPI[0]).join(", ") : "—"}</code>
-                        </div>
-                        <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
-                          <button onClick={()=>window.location.reload()} style={{...s.btn,fontSize:12,padding:"6px 14px"}}>🔄 Atualizar dados</button>
-                          {onNavegar && <button onClick={()=>onNavegar("folha")} style={{...s.btnOutline,fontSize:12,padding:"6px 14px"}}>Ir para Folha e recarregar →</button>}
-                        </div>
-                      </div>
-                    ) : (
-                      <span style={{color:C.muted}}>Nenhum aniversariante este mês.</span>
-                    )}
-                  </div>
-                )}
-              </div>
-
-              {/* ---- EXPERIÊNCIAS ---- */}
-              <div style={s.card}>
-                <div style={s.cardTitle}>🆕 Períodos de Experiência</div>
-
-                {experiencias.length > 0 ? (
-                  <div>
-                    {experiencias.filter(e => e.diff === 0).map((e,i) => (
-                      <div key={i} style={{background:"#FEE2E2",border:`2px solid ${C.danger}`,borderRadius:9,padding:"10px 14px",marginBottom:8}}>
-                        <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start"}}>
-                          <div>
-                            <div style={{fontWeight:800,color:C.danger,fontSize:13}}>{e.nome}</div>
-                            {e.funcao && <div style={{fontSize:10,color:"#991B1B",marginTop:1}}>{e.funcao}</div>}
-                          </div>
-                          <div style={{background:C.danger,color:"#fff",borderRadius:5,padding:"2px 8px",fontSize:10,fontWeight:800,whiteSpace:"nowrap"}}>🔔 Vence hoje</div>
-                        </div>
-                        <div style={{fontSize:11,color:"#7F1D1D",marginTop:6}}>Experiência de <strong>{e.tipo}</strong> · {fmtDate(e.iso)}</div>
-                      </div>
-                    ))}
-
-                    {experiencias.filter(e => e.diff > 0 && e.diff <= 7).length > 0 && (
-                      <div style={{marginBottom:10}}>
-                        <div style={{fontSize:11,fontWeight:700,color:C.amber,textTransform:"uppercase",letterSpacing:"0.06em",marginBottom:8}}>⚠️ Próximos 7 dias</div>
-                        {experiencias.filter(e => e.diff > 0 && e.diff <= 7).map((e,i) => (
-                          <div key={i} style={{display:"flex",alignItems:"center",gap:10,padding:"7px 0",borderBottom:`1px solid ${C.border}`}}>
-                            <div style={{background:C.amberBg,border:`1px solid ${C.amber}`,borderRadius:6,padding:"3px 8px",fontSize:10,fontWeight:800,color:C.amber,flexShrink:0}}>{e.tipo}</div>
-                            <div style={{flex:1}}>
-                              <div style={{fontWeight:700,fontSize:12,color:C.text}}>{e.nome}</div>
-                              {e.funcao && <div style={{fontSize:10,color:C.muted}}>{e.funcao}</div>}
-                            </div>
-                            <div style={{textAlign:"right",flexShrink:0}}>
-                              <div style={{fontSize:11,fontWeight:800,color:C.amber}}>Em {e.diff} dia{e.diff>1?"s":""}</div>
-                              <div style={{fontSize:10,color:C.muted}}>{fmtDate(e.iso)}</div>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-
-                    {experiencias.filter(e => e.diff > 7).length > 0 && (
-                      <div>
-                        <div style={{fontSize:11,fontWeight:700,color:C.muted,textTransform:"uppercase",letterSpacing:"0.06em",marginBottom:8}}>Próximos 30 dias</div>
-                        {experiencias.filter(e => e.diff > 7).map((e,i) => (
-                          <div key={i} style={{display:"flex",alignItems:"center",gap:10,padding:"6px 0",borderBottom:`1px solid ${C.border}`}}>
-                            <div style={{background:C.rowAlt,border:`1px solid ${C.border}`,borderRadius:6,padding:"3px 7px",fontSize:10,fontWeight:700,color:C.muted,flexShrink:0}}>{e.tipo}</div>
-                            <div style={{flex:1}}>
-                              <div style={{fontWeight:600,fontSize:12,color:C.text}}>{e.nome}</div>
-                              {e.funcao && <div style={{fontSize:10,color:C.muted}}>{e.funcao}</div>}
-                            </div>
-                            <div style={{textAlign:"right",flexShrink:0}}>
-                              <div style={{fontSize:11,color:C.muted}}>Em {e.diff} dias</div>
-                              <div style={{fontSize:10,color:C.muted}}>{fmtDate(e.iso)}</div>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                ) : (
-                  <div style={{color:C.muted,fontSize:13,textAlign:"center",padding:"24px 0"}}>
-                    {colabAPI.length === 0
-                      ? "Sem colaboradores carregados."
-                      : "Nenhum período de experiência vencendo nos próximos 30 dias."
-                    }
-                  </div>
                 )}
               </div>
             </div>
@@ -2539,7 +2554,7 @@
           bancoNome:"", bancoCodigo:"", bancoTipoConta:"", bancoAgencia:"", bancoConta:"",
           salario:"", transporte:"", periculosidade:false,
           codigoDominio:"",
-          jornada:"SEG-SAB",
+          jornada:"SEG-SAB", dispensadoPonto:false,
           emDesligamento:false, desligamentoAviso:"", desligamentoPrevisto:"",
           contaSalario:false, aditivoContrato:false, usoArmario:false,
           lgpd:false, imagem:false, camera:false, epiUniforme:false,
@@ -2559,7 +2574,7 @@
           salario:Number(c.salario)||0, inss:calcINSS(c.salario), fgts:calcFGTS(c.salario),
           transporte:Number(c.transporte)||0, periculosidade:!!c.periculosidade,
           codigoDominio:c.codigo_dominio||'',
-          jornada:c.jornada||'SEG-SAB',
+          jornada:c.jornada||'SEG-SAB', dispensadoPonto:!!c.dispensado_ponto,
           contaSalario:!!c.conta_salario, aditivoContrato:!!c.aditivo_contrato,
           usoArmario:!!c.uso_armario, lgpd:!!c.lgpd, imagem:!!c.imagem,
           camera:!!c.camera, epiUniforme:!!c.epi_uniforme,
@@ -2724,7 +2739,8 @@
             usoCelular:!!c.uso_celular, usoVeiculo:!!c.uso_veiculo,
             termoConfidencialidade:!!c.termo_confidencialidade,
             termoAssiduidade:!!c.termo_assiduidade,
-            termoMudancaHorario:!!c.termo_mudanca_horario
+            termoMudancaHorario:!!c.termo_mudanca_horario,
+            dispensadoPonto:!!(c.dispensadoPonto??c.dispensado_ponto)
           });
           setTermosExtras({}); setTermosValores({}); setTermosArquivos({}); setHistoricoTermos([]);
           setEditando(c); setStatus(null); setAbaEditar('dados'); setHistoricoAtestados([]); setHistoricoFerias([]); setHistoricoSalario([]); setHistoricoAdiantamentos([]); setHistoricoAdiantamentosFixos([]); setHistoricoGratificacoes([]); setHistoricoExames([]);
@@ -2799,6 +2815,7 @@
               transporte:parseFloat(String(form.transporte).replace(",","."))||0,
               codigo_dominio:String(form.codigoDominio||'').replace(/\D/g,'').slice(0,10)||null,
               jornada:form.jornada||'SEG-SAB',
+              dispensado_ponto:!!form.dispensadoPonto,
               periculosidade:!!form.periculosidade,
               periculosidade_valor:form.periculosidade?calcPericulosidade(parseFloat(String(form.salario).replace(",","."))||0):0,
               conta_salario:!!form.contaSalario, aditivo_contrato:!!form.aditivoContrato,
@@ -3123,6 +3140,19 @@
                     style={{padding:"4px 18px",borderRadius:20,fontSize:12,fontWeight:700,cursor:"pointer",border:"none",
                       background:form.periculosidade?"#F59E0B":"#E5E7EB",color:form.periculosidade?"#fff":"#6B7280"}}>
                     {form.periculosidade?"✓ SIM":"NÃO"}
+                  </button>
+                </div>
+              </div>
+              <div style={{marginTop:8,padding:"12px 14px",borderRadius:8,background:"var(--c-subtle)",border:"1px solid "+C.border}}>
+                <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:12}}>
+                  <div>
+                    <div style={{fontWeight:600,fontSize:13}}>Dispensado de bater ponto</div>
+                    <div style={{fontSize:11,color:C.muted,marginTop:2}}>Ex.: gerente / cargo de confiança. Não aparece como falta ou atraso no ponto em tempo real.</div>
+                  </div>
+                  <button type="button" onClick={()=>setForm(p=>({...p,dispensadoPonto:!p.dispensadoPonto}))}
+                    style={{padding:"4px 18px",borderRadius:20,fontSize:12,fontWeight:700,cursor:"pointer",border:"none",flexShrink:0,
+                      background:form.dispensadoPonto?C.pri:"#E5E7EB",color:form.dispensadoPonto?"#fff":"#6B7280"}}>
+                    {form.dispensadoPonto?"✓ SIM":"NÃO"}
                   </button>
                 </div>
               </div>
@@ -10845,10 +10875,12 @@
       function montarPontoDoDia(dados, colabAPI, dia, agora) {
         let fer = []; try { fer = JSON.parse(localStorage.getItem('rh_feriados') || '[]'); } catch (e) {}
         const feriadosSet = new Set([...fer, ...Object.keys(calcularFeriadosBR(Number(dia.slice(0, 4))))]);
+        const dispensados = new Set((colabAPI || []).filter(c => c.dispensadoPonto).map(c => pvCpf(c.cpf)).filter(Boolean));
         return pvMontarPainel({
           iso: dia, ehHoje: dia === toISO(agora), agoraMin: agora.getHours() * 60 + agora.getMinutes(),
-          colabs: (colabAPI || []).filter(c => !c.admissao || c.admissao <= dia),
-          batidas: dados.batidas, escalas: pvEscalaPorColab(dados.registros), ausencias: dados.aus, feriadosSet,
+          colabs: (colabAPI || []).filter(c => !c.dispensadoPonto && (!c.admissao || c.admissao <= dia)),
+          // batida de quem é dispensado não deve cair em "não identificadas"
+          batidas: dados.batidas.filter(b => !dispensados.has(pvCpf(b.cpf))), escalas: pvEscalaPorColab(dados.registros), ausencias: dados.aus, feriadosSet,
         });
       }
 
@@ -15019,7 +15051,7 @@
               experiencia30:c.experiencia_30||'', experiencia90:c.experiencia_90||'',
               salario:Number(c.salario)||0, inss:calcINSS(c.salario), fgts:calcFGTS(c.salario),
               transporte:Number(c.transporte)||0, periculosidade:!!c.periculosidade,
-              jornada:c.jornada||'SEG-SAB',
+              jornada:c.jornada||'SEG-SAB', dispensadoPonto:!!c.dispensado_ponto,
               contaSalario:!!c.conta_salario, aditivoContrato:!!c.aditivo_contrato,
               usoArmario:!!c.uso_armario, lgpd:!!c.lgpd, imagem:!!c.imagem,
               camera:!!c.camera, epiUniforme:!!c.epi_uniforme,
