@@ -17,10 +17,19 @@ Em produção e funcionando (PRs #32, #34, #35).
 - A **folha continua pelo CSV do iPonto**. A escala prevista também vem dele (últimas 6 semanas, mesmo dia
   da semana); sem importar CSV por mais de 6 semanas, o painel mostra "Sem escala".
 - Quem não bate ponto (gerência): cadastro do colaborador → "Dispensado de bater ponto" (`dispensado_ponto`).
+- O crachá do CSV é um número interno (1 a 3 dígitos), não o CPF.
 - Escala (CSV) casa com o cadastro **pelo nome**; batidas casam pelo CPF. Uma letra diferente no iPonto vira
   "Sem escala" e também afeta a Folha.
 - Faltantes só são apontados com leitura do relógio de até 20 min e sem erro (`pvLeituraConfiavel`).
 - Atraso: mais de 10 min na entrada ou na volta do almoço (mesma regra da Folha); atraso com atestado não conta.
+
+## Alerta por WhatsApp
+
+- Função `rh-alerta-ponto` (sem JWT; segredo do cofre ou login admin), pela conexão DigiSAC do Compras (`COMPRAS_WA_*`).
+- Números, horário e liga/desliga em ⚙️ Configurações; histórico em `rh_alerta_ponto_envios`; pg_cron `rh-alerta-ponto`.
+- Não envia com o relógio sem leitura recente. Feriados cadastrados só no navegador não chegam à função;
+  o automático se protege não enviando em dia sem nenhuma batida.
+- Mexeu no bloco `PONTOVIVO`: rode `node scripts/gerar-painel-alerta.mjs` e publique a função de novo.
 
 ## Aprendizados
 
@@ -42,7 +51,7 @@ Em produção e funcionando (PRs #32, #34, #35).
 
 - [ ] Trocar a senha de fábrica do relógio (depois: atualizar no iPonto e rodar o `INSTALAR.bat` de novo).
 - [ ] Reservar no roteador o IP do relógio.
-- [ ] Corrigir no iPonto os nomes de Marinete ("FELIZ" → "FELIX") e Wellison ("DOS SANTOS" → "SANTOS").
+- [ ] Reimportar o CSV após as correções de nome (Marinete).
 - [ ] Conferir no iPonto a escala de quem aparece como "Sem escala".
 - [ ] Comparar batidas automáticas com o CSV por um ou dois meses antes de pensar em dispensar o CSV
       (o app precisaria tratar escalas, abonos e batidas esquecidas).

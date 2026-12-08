@@ -1,0 +1,36 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { destino, gerarPainel } from './gerar-painel-alerta.mjs';
+import { agoraLocal, montarMensagem, naJanela, numeroParaEnvio } from '../supabase/functions/rh-alerta-ponto/mensagem.js';
+
+test('painel.js da função está igual ao do index.html', () => {
+  assert.equal(readFileSync(destino, 'utf8').replace(/\r\n/g, '\n'), gerarPainel());
+});
+
+test('número recebe o DDI e recusa incompleto', () => {
+  assert.equal(numeroParaEnvio('+55 62 90000-0000'), '5562900000000');
+  assert.equal(numeroParaEnvio('(62) 90000-0000'), '5562900000000');
+  assert.equal(numeroParaEnvio('90000-0000'), null);
+});
+
+test('hora de Goiás e janela do automático', () => {
+  assert.deepEqual(agoraLocal(new Date('2026-12-08T12:05:00Z')), { iso: '2026-12-08', hora: '09:05', min: 545 });
+  assert.equal(naJanela('09:00:00', 539), false);
+  assert.equal(naJanela('09:00:00', 540), true);
+  assert.equal(naJanela('09:00:00', 660), false);
+});
+
+test('mensagem lista faltantes e atrasados', () => {
+  const linhas = [
+    { nome: 'ANA TESTE', status: 'ausente', previsto: { e1: '07:00' }, batidas: [] },
+    { nome: 'BIA TESTE', status: 'atrasado', atrasoTipo: 'entrada', atrasoMin: 25, batidas: ['07:25'] },
+    { nome: 'CAIO TESTE', status: 'presente', batidas: ['07:00'] },
+  ];
+  const t = montarMensagem({ iso: '2026-12-08', hora: '09:00', empresas: [{ nome: 'Lumar', linhas }] });
+  assert.match(t, /terça, 08\/12 às 09:00/);
+  assert.match(t, /ANA TESTE — entrada 07:00/);
+  assert.match(t, /BIA TESTE — chegou 07:25 \(\+25 min\)/);
+  assert.doesNotMatch(t, /CAIO/);
+  assert.match(montarMensagem({ iso: '2026-12-08', hora: '09:00', empresas: [{ nome: 'x', linhas: [] }] }), /Nenhuma falta ou atraso/);
+});
