@@ -78,30 +78,48 @@ if (-not $Token) { throw 'Token do agente ausente.' }
 
 # ---- 1. Achar o relógio ----
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.SecurityProtocolType]::Tls11 -bor [Net.SecurityProtocolType]::Tls
-[Net.ServicePointManager]::ServerCertificateValidationCallback = { $true } # só durante a busca, na rede local
+$script:UltimaFalha = ''
+
+# O iDClass responde de um jeito que o .NET/PowerShell rejeita ("violação de protocolo"), mas o curl
+# que vem no Windows aceita. -k: o certificado do relógio é próprio (só a conversa com o relógio usa isto).
+$Curl = Join-Path $env:SystemRoot 'System32\curl.exe'
+function Chamar-Relogio([string]$url, [string]$json, [int]$segundos, [string]$pastaTmp) {
+  if (-not (Test-Path $Curl)) { throw 'curl.exe não encontrado neste Windows.' }
+  $id = [guid]::NewGuid().ToString('N')
+  $ent = Join-Path $pastaTmp "$id.req"; $sai = Join-Path $pastaTmp "$id.res"; $err = Join-Path $pastaTmp "$id.err"
+  $eap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+  try {
+    [IO.File]::WriteAllText($ent, $json, (New-Object Text.UTF8Encoding($false)))
+    $status = & $Curl -k -s -S -m $segundos -H 'Content-Type: application/json' -H 'Expect:' --data-binary "@$ent" -o $sai -w '%{http_code}' $url 2> $err
+    $codigo = $LASTEXITCODE
+    # Atribuição direta: um "$x = if (...) {...}" transforma byte[] vazio em $null
+    $bytes = New-Object byte[] 0
+    if (Test-Path $sai) { $bytes = [IO.File]::ReadAllBytes($sai) }
+    $falha = if ($codigo -ne 0) { ((Get-Content $err -ErrorAction SilentlyContinue) -join ' ').Trim() } else { '' }
+    return [pscustomobject]@{ Status = [int]("0$status"); Bytes = $bytes; Falha = $falha }
+  }
+  finally {
+    Remove-Item $ent, $sai, $err -Force -ErrorAction SilentlyContinue
+    $ErrorActionPreference = $eap
+  }
+}
 
 function Tentar-Login([string]$base, [string]$usr, [string]$pwd) {
   # Devolve 'ok' (entrou), 'senha' (é um Control iD, mas recusou a senha) ou $null (não é o relógio)
-  $corpo = [Text.Encoding]::UTF8.GetBytes((@{ login = $usr; password = $pwd } | ConvertTo-Json -Compress))
-  try {
-    $r = Invoke-WebRequest -UseBasicParsing -Method Post -Uri "$base/login.fcgi" -Body $corpo -ContentType 'application/json' -TimeoutSec 6
-    $txt = [string]$r.Content
-  } catch [Net.WebException] {
-    $resp = $_.Exception.Response
-    if (-not $resp) { return $null }
-    $txt = (New-Object IO.StreamReader($resp.GetResponseStream())).ReadToEnd()
-  } catch { return $null }
-  if ($txt -match '"session"\s*:\s*"[^"]+"') {
-    try { $s = ($txt | ConvertFrom-Json).session; Invoke-WebRequest -UseBasicParsing -Method Post -Uri "$base/logout.fcgi?session=$s" -Body '{}' -ContentType 'application/json' -TimeoutSec 5 | Out-Null } catch { }
+  $r = Chamar-Relogio "$base/login.fcgi" (@{ login = $usr; password = $pwd } | ConvertTo-Json -Compress) 10 $env:TEMP
+  $txt = [Text.Encoding]::UTF8.GetString($r.Bytes)
+  if ($txt -match '"session"\s*:\s*"([^"]+)"') {
+    Chamar-Relogio "$base/logout.fcgi?session=$($Matches[1])" '{}' 5 $env:TEMP | Out-Null
     return 'ok'
   }
   if ($txt -match '^\s*\{.*"(error|code)"') { return 'senha' }
+  $script:UltimaFalha = "$base : status $($r.Status) $($r.Falha) $($txt.Substring(0, [Math]::Min(200, $txt.Length)))"
   return $null
 }
 
 function Achar-Relogio {
   $ips = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
-    Where-Object { $_.IPAddress -notmatch '^(127\.|169\.254\.)' -and $_.PrefixLength -ge 16 } | ForEach-Object IPAddress)
+    Where-Object { $_.IPAddress -match '^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)' } | ForEach-Object IPAddress)
   $abertos = @()
   foreach ($ip in $ips) {
     $rede = $ip -replace '\.\d+$', ''
@@ -147,6 +165,7 @@ if (-not $RelogioUrl) {
     foreach ($b in "https://$ipDig", "http://$ipDig") {
       $estado = Tentar-Login $b $Usuario $Senha
       if ($estado) { $escolhido = [pscustomobject]@{ Url = $b; Login = $estado }; break }
+      Diz "  Detalhe técnico: $script:UltimaFalha"
     }
     if (-not $escolhido) { throw "O endereço $ipDig não respondeu como relógio Control iD. Confira o IP e se este PC está na mesma rede do relógio." }
   }

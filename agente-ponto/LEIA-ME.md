@@ -24,6 +24,7 @@ iDClass 671 ──(rede local)──> PC do iPonto (fábrica): C:\PontoAgente\po
 | `INSTALAR.bat` | o que a funcionária executa (dois cliques). Copia o pacote para `C:\Users\Public`, pede administrador, roda o `instalar.ps1` e devolve `RESULTADO-INSTALACAO.txt` à pasta de origem |
 | `instalar.ps1` | acha o relógio na rede, testa login (admin/admin; só pergunta a senha se falhar), testa o envio, cria a tarefa agendada "RH - Agente do Ponto" (SYSTEM, a cada 5 min) e faz o primeiro envio (últimos 40 dias) |
 | `ponto-agente.ps1` | o agente. `-Teste` só verifica app + relógio, sem enviar |
+| `DIAGNOSTICAR.bat` + `diagnostico.ps1` | só testam a conexão com o relógio (porta, TLS, login) e gravam `DIAGNOSTICO.txt`; não instalam nada |
 | `config-inicial.json` | **não vai para o git**: token do agente + endereço da função. Só no pacote do Drive; apagado depois da instalação |
 
 ## Entrega para a fábrica (já feita em 01/12/2026)
@@ -72,6 +73,14 @@ PC do iPonto), com `LEIA-ME - COMO INSTALAR.txt` para a funcionária. Quando ela
 - **Escala prevista**: vem do último CSV do iPonto importado (colunas de horário previsto),
   pelo mesmo dia da semana nas últimas 6 semanas. Sem CSV recente, o colaborador aparece como
   "Sem escala" (as batidas aparecem do mesmo jeito).
+
+## Comunicação com o relógio (aprendido na instalação, 08/12/2026)
+
+- A conversa com o iDClass é feita pelo **`curl.exe` do Windows**, não por `Invoke-WebRequest`: o .NET
+  rejeita as respostas do aparelho ("violação de protocolo. Section=ResponseStatusLine").
+- HTTPS na porta 443 com certificado próprio (a porta 80 só redireciona). Login padrão do aparelho,
+  AFD em modo 671. Instalado no PC `DESKTOP-RURVRP0`; relógio em `192.168.15.199` (rede VIVOFIBRA-LUMAR).
+- Se o IP do relógio mudar, rode o `INSTALAR.bat` de novo (vale reservar o IP no roteador).
 
 ## Se a instalação falhar
 
