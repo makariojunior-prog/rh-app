@@ -261,8 +261,8 @@
       // topo
       ctx.fillStyle = VERDE; ctx.fillRect(0, 0, W, 46 * u);
       ctx.fillStyle = DOURADO; ctx.fillRect(0, 46 * u, W, 2.2 * u);
-      _ouvLinha(ctx, 'CANAL DE OUVIDORIA', cx, 26 * u, 180 * u, 14 * u, true, '#FFFFFF');
-      _ouvLinha(ctx, o.empresa || 'Lumar Alimentos \u00B7 Cantina em Casa', cx, 38 * u, 180 * u, 6.5 * u, false, '#E7D9A3');
+      _ouvLinha(ctx, 'CANAL DE COMUNICA\u00C7\u00C3O', cx, 26 * u, 180 * u, 14 * u, true, '#FFFFFF');
+      _ouvLinha(ctx, o.empresa || 'Cantina em Casa', cx, 38 * u, 180 * u, 6.5 * u, false, '#E7D9A3');
       // chamada
       _ouvLinha(ctx, '🗣️ Sua voz é importante para nós!', cx, 58 * u, 186 * u, 9.6 * u, true, VERDE);
       var yIntro = _ouvParagrafo(ctx, 'Este canal foi criado para você expressar opiniões, sugestões, dúvidas, reclamações ou relatar situações do ambiente de trabalho.', cx, 68 * u, 172 * u, 6 * u, 7.8 * u, false, CINZA);
@@ -14232,7 +14232,7 @@
       const [ocupado,setOcupado]=useState(false);
       // Aba QR Code / Cartaz
       const [qrUrl,setQrUrl]=useState(OUV_URL_PADRAO);
-      const [qrEmpresa,setQrEmpresa]=useState('Lumar Alimentos · Cantina em Casa');
+      const [qrEmpresa,setQrEmpresa]=useState('Cantina em Casa');
       const [qrMatriz,setQrMatriz]=useState(null);
       const [qrErro,setQrErro]=useState(null);
       const [qrTentativa,setQrTentativa]=useState(0);
@@ -14601,7 +14601,7 @@
                 <input style={s.input} value={qrUrl} onChange={e=>setQrUrl(e.target.value)} placeholder="https://ouvidoria.cantinaemcasa.com/"/>
                 <div style={{fontSize:11,color:C.muted,margin:'4px 0 10px'}}>Se mudar o endereço, o QR Code muda — e os cartazes já impressos deixam de valer.</div>
                 <label style={s.label}>Texto da empresa no cartaz</label>
-                <input style={s.input} value={qrEmpresa} onChange={e=>setQrEmpresa(e.target.value)} placeholder="Lumar Alimentos · Cantina em Casa"/>
+                <input style={s.input} value={qrEmpresa} onChange={e=>setQrEmpresa(e.target.value)} placeholder="Cantina em Casa"/>
                 {qrErro&&<div style={{color:C.danger,fontSize:12,marginTop:10}}>{qrErro}</div>}
                 <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:8,marginTop:16}}>
                   <button style={s.btn} disabled={!qrMatriz} onClick={baixarCartazPdf}>⬇️ Cartaz A4 (PDF)</button>
