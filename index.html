@@ -1518,6 +1518,8 @@
               </div>
             </div>
 
+            <ChamadosCard onNavegar={onNavegar}/>
+
             {/* ---- KPI CARDS ---- */}
             {(colabAPI.length > 0 || kpis.ouvidoriaNovas > 0) && (
               <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(150px,1fr))",gap:8,marginBottom:12}}>
@@ -15202,6 +15204,320 @@
     }
 
     // ── Solicitação de compra: lança em compras_solicitacoes e cai direto no app de Compras ──
+    /* CHAMADOS:INICIO — chamados entre áreas (compartilhado com Comercial, Compras, Loja e Produção).
+       Tabelas chamados/chamado_eventos e funções chamado_* (migration no comercial-crm); ver docs/CHAMADOS.md. */
+    const CH_AREA = 'rh';
+    const CH_AREAS = [{id:'comercial',l:'Comercial'},{id:'rh',l:'RH'},{id:'compras',l:'Compras'},{id:'loja',l:'Loja'},{id:'producao',l:'Produção'}];
+    const chArea = a => (CH_AREAS.find(x=>x.id===a)||{}).l || a;
+    const CH_STATUS = {
+      novo:{l:'Novo',bg:'#FEF3C7',fg:'#B45309',aberto:true}, em_andamento:{l:'Em andamento',bg:'#DBEAFE',fg:'#1D4ED8',aberto:true},
+      resolvido:{l:'Resolvido',bg:'#DCFCE7',fg:'#15803D',aberto:false}, cancelado:{l:'Cancelado',bg:'#E5E7EB',fg:'#4B5563',aberto:false},
+    };
+    const CH_PRIO = { alta:{l:'Alta',bg:'#FEE2E2',fg:'#B91C1C'}, media:{l:'Média',bg:'#FEF3C7',fg:'#B45309'}, baixa:{l:'Baixa',bg:'#F1F5F9',fg:'#475569'} };
+    const chNum = (n,area) => `${area==='producao'?'CH':'CHA'}-${String(n).padStart(4,'0')}`;
+    const chHoje = () => new Date().toLocaleDateString('sv-SE');
+    const chAtrasado = c => (c.status==='novo'||c.status==='em_andamento') && !!c.prazo && c.prazo < chHoje();
+    const chData = d => d ? new Date(d.length===10 ? d+'T12:00:00' : d).toLocaleDateString('pt-BR') : '—';
+    const chDataHora = d => new Date(d).toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
+    const chPill = (o,txt) => <span style={{display:'inline-block',padding:'2px 8px',borderRadius:20,fontSize:11,fontWeight:700,background:o.bg,color:o.fg}}>{txt||o.l}</span>;
+    const chErro = e => (e && e.message) || 'Não foi possível concluir';
+    let _chFiltroInicial = null; // o card do dashboard define a aba/visão antes de navegar
+
+    function ChModal({titulo, onFechar, largura, children}){
+      return <div style={{position:'fixed',inset:0,zIndex:1000,background:'rgba(0,0,0,0.5)',display:'flex',alignItems:'center',justifyContent:'center',padding:16}} onMouseDown={e=>{ if(e.target===e.currentTarget) onFechar(); }}>
+        <div style={{background:C.card,color:C.text,borderRadius:14,padding:20,width:'100%',maxWidth:largura||560,maxHeight:'92vh',overflowY:'auto'}}>
+          <div style={{display:'flex',justifyContent:'space-between',alignItems:'flex-start',gap:12,marginBottom:12}}>
+            <div style={{fontWeight:800,fontSize:16}}>{titulo}</div>
+            <button onClick={onFechar} style={{background:'none',border:'none',fontSize:18,cursor:'pointer',color:C.muted}}>✕</button>
+          </div>
+          {children}
+        </div>
+      </div>;
+    }
+
+    function NovoChamadoRH({onFechar, onSalvo}){
+      const [area,setArea]=useState('');
+      const [titulo,setTitulo]=useState('');
+      const [descricao,setDescricao]=useState('');
+      const [prioridade,setPrioridade]=useState('media');
+      const [salvando,setSalvando]=useState(false);
+      const [msg,setMsg]=useState(null);
+      async function salvar(){
+        if(!area) return setMsg('Escolha a área que vai atender o chamado.');
+        if(!titulo.trim()) return setMsg('Informe o assunto.');
+        setSalvando(true); setMsg(null);
+        const {error}=await _supa.rpc('chamado_abrir',{p_area:area,p_titulo:titulo.trim(),p_descricao:descricao.trim()||null,p_prioridade:prioridade,p_categoria:null,p_origem_app:'RH'});
+        setSalvando(false);
+        if(error) return setMsg(error.message);
+        if(onSalvo) onSalvo(); onFechar();
+      }
+      const opc=(ativo)=>({flex:1,padding:'8px 6px',borderRadius:8,cursor:'pointer',fontWeight:700,fontSize:13,border:`1.5px solid ${ativo?C.pri:C.border}`,background:ativo?C.pri:'transparent',color:ativo?'#fff':C.text});
+      return <ChModal titulo="🛟 Novo chamado" onFechar={onFechar}>
+        <div style={{display:'flex',flexDirection:'column',gap:12}}>
+          <div><label style={s.label}>Para qual área?</label>
+            <div style={{display:'flex',gap:6,flexWrap:'wrap'}}>{CH_AREAS.map(a=><button key={a.id} onClick={()=>setArea(a.id)} style={opc(area===a.id)}>{a.l}</button>)}</div>
+            <div style={{fontSize:12,color:C.muted,marginTop:4}}>O chamado chega aos administradores da área, que o delegam a quem vai resolver.</div></div>
+          <div><label style={s.label}>Assunto</label><input style={s.input} value={titulo} maxLength={150} onChange={e=>setTitulo(e.target.value)} autoFocus/></div>
+          <div><label style={s.label}>Descrição</label><textarea style={{...s.input,minHeight:100}} value={descricao} onChange={e=>setDescricao(e.target.value)} placeholder="O que aconteceu, desde quando, o que você precisa"/></div>
+          <div><label style={s.label}>Prioridade</label>
+            <div style={{display:'flex',gap:6}}>{Object.keys(CH_PRIO).map(p=><button key={p} onClick={()=>setPrioridade(p)} style={opc(prioridade===p)}>{CH_PRIO[p].l}</button>)}</div>
+            <div style={{fontSize:12,color:C.muted,marginTop:4}}>Prazo: alta 2 dias, média 5, baixa 10 (a área pode ajustar).</div></div>
+          {msg&&<div style={{color:'#dc2626',fontSize:13}}>{msg}</div>}
+          <div style={{display:'flex',justifyContent:'flex-end',gap:8}}>
+            <button onClick={onFechar} style={s.btnOutline}>Cancelar</button>
+            <button onClick={salvar} disabled={salvando} style={{...s.btn,opacity:salvando?0.6:1}}>{salvando?'Abrindo…':'Abrir chamado'}</button>
+          </div>
+        </div>
+      </ChModal>;
+    }
+
+    function ChamadoDetalheRH({chamado:c, meuId, gestor, onFechar, onMudou}){
+      const responsavel=c.responsavel_id===meuId, solicitante=c.aberto_por_id===meuId, trata=gestor||responsavel, aberto=CH_STATUS[c.status].aberto;
+      const [eventos,setEventos]=useState([]);
+      const [equipe,setEquipe]=useState([]);
+      const [delegarPara,setDelegarPara]=useState(c.responsavel_id||'');
+      const [nota,setNota]=useState('');
+      const [prioridade,setPrioridade]=useState(c.prioridade);
+      const [prazo,setPrazo]=useState(c.prazo||'');
+      const [categoria,setCategoria]=useState(c.categoria||'');
+      const [resposta,setResposta]=useState(''); const [resolvendo,setResolvendo]=useState(false);
+      const [comentario,setComentario]=useState(''); const [interno,setInterno]=useState(false);
+      const [motivo,setMotivo]=useState(''); const [reabrindo,setReabrindo]=useState(false);
+      const [ocupado,setOcupado]=useState(false); const [msg,setMsg]=useState(null);
+      const carregar=useCallback(async()=>{
+        const {data,error}=await _supa.from('chamado_eventos').select('*').eq('chamado_id',c.id).order('created_at').order('id');
+        if(error) setMsg(error.message); else setEventos(data||[]);
+      },[c.id]);
+      useEffect(()=>{ carregar(); },[carregar]);
+      useEffect(()=>{ if(gestor&&aberto) _supa.rpc('chamado_colaboradores',{p_area:c.area}).then(({data,error})=>{ if(error) setMsg(error.message); else setEquipe(data||[]); }); },[gestor,aberto,c.area]);
+      async function rpc(fn,args,depois){
+        setOcupado(true); setMsg(null);
+        const {error}=await _supa.rpc(fn,args);
+        setOcupado(false);
+        if(error){ setMsg(error.message); return; }
+        if(depois) depois(); onMudou(); carregar();
+      }
+      const triagemMudou = prioridade!==c.prioridade || (prazo||null)!==c.prazo || (categoria||null)!==(c.categoria||null);
+      const caixa={border:`1px solid ${C.border}`,borderRadius:10,padding:12};
+      const info=(r,v,extra,alerta)=><div><div style={{fontSize:10,fontWeight:700,color:C.muted,textTransform:'uppercase'}}>{r}</div><div style={{fontWeight:700,fontSize:13,color:alerta?'#dc2626':C.text}}>{v}</div>{extra&&<div style={{fontSize:11,color:C.muted}}>{extra}</div>}</div>;
+      return <ChModal largura={680} onFechar={onFechar} titulo={<div>
+          <div style={{fontSize:11,color:C.muted,fontWeight:600}}>{chNum(c.numero)} · para {chArea(c.area)}{c.origem_app?` · aberto no ${c.origem_app}`:''}</div>
+          <div>{c.titulo}</div>
+          <div style={{display:'flex',gap:6,marginTop:4,flexWrap:'wrap'}}>{chPill(CH_STATUS[c.status])}{chPill(CH_PRIO[c.prioridade],'Prioridade '+CH_PRIO[c.prioridade].l.toLowerCase())}{chAtrasado(c)&&chPill({bg:'#FEE2E2',fg:'#B91C1C'},'⚠ Atrasado')}</div>
+        </div>}>
+        <div style={{display:'flex',flexDirection:'column',gap:14}}>
+          <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(130px,1fr))',gap:10}}>
+            {info('Aberto por',c.aberto_por_nome||'—',chDataHora(c.created_at))}
+            {info('Prazo',chData(c.prazo),null,chAtrasado(c))}
+            {info('Responsável',c.responsavel_nome||'Aguardando delegação',c.delegado_por_nome?`por ${c.delegado_por_nome}`:null)}
+            {info('Categoria',c.categoria||'—')}
+          </div>
+          {c.descricao&&<div style={{...caixa,whiteSpace:'pre-wrap',fontSize:13}}>{c.descricao}</div>}
+          {c.resposta&&<div style={{...caixa,borderColor:'#86EFAC',background:'#F0FDF4',color:'#14532D',fontSize:13}}>
+            <div style={{fontSize:11,fontWeight:700,textTransform:'uppercase',marginBottom:4}}>Resposta{c.resolvido_por_nome?` de ${c.resolvido_por_nome}`:''}{c.resolvido_em?` · ${chData(c.resolvido_em)}`:''}</div>
+            <div style={{whiteSpace:'pre-wrap'}}>{c.resposta}</div></div>}
+          {gestor&&aberto&&<div style={caixa}>
+            <div style={{...s.label,marginBottom:8}}>👤 Delegar a um colaborador da área</div>
+            <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
+              <select style={{...s.select,flex:'1 1 180px'}} value={delegarPara} onChange={e=>setDelegarPara(e.target.value)}>
+                <option value="">— sem responsável —</option>
+                {equipe.map(u=><option key={u.id} value={u.id}>{u.nome}{u.gestor?' (admin)':''}</option>)}
+              </select>
+              <input style={{...s.input,flex:'1 1 180px',width:'auto'}} placeholder="Orientação (opcional, interna)" value={nota} onChange={e=>setNota(e.target.value)}/>
+              <button style={s.btn} disabled={ocupado||(delegarPara||null)===c.responsavel_id} onClick={()=>rpc('chamado_delegar',{p_id:c.id,p_responsavel:delegarPara||null,p_nota:nota||null},()=>setNota(''))}>Delegar</button>
+            </div>
+            <div style={{fontSize:11,color:C.muted,margin:'6px 0 10px'}}>O colaborador só vê os chamados delegados a ele.</div>
+            <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
+              <select style={s.select} value={prioridade} onChange={e=>setPrioridade(e.target.value)}>{Object.keys(CH_PRIO).map(p=><option key={p} value={p}>Prioridade {CH_PRIO[p].l.toLowerCase()}</option>)}</select>
+              <input type="date" style={{...s.input,width:'auto'}} value={prazo} onChange={e=>setPrazo(e.target.value)}/>
+              <input style={{...s.input,width:'auto',flex:1}} placeholder="Categoria" maxLength={60} value={categoria} onChange={e=>setCategoria(e.target.value)}/>
+              <button style={s.btnOutline} disabled={ocupado||!triagemMudou} onClick={()=>rpc('chamado_atualizar',{p_id:c.id,p_prioridade:prioridade,p_prazo:prazo||null,p_categoria:categoria||null})}>Salvar</button>
+            </div>
+          </div>}
+          {trata&&aberto&&(resolvendo
+            ? <div style={{...caixa,borderColor:'#86EFAC'}}>
+                <label style={s.label}>Resposta para quem abriu</label>
+                <textarea style={{...s.input,minHeight:90}} value={resposta} onChange={e=>setResposta(e.target.value)} placeholder="O que foi feito / a solução" autoFocus/>
+                <div style={{display:'flex',justifyContent:'flex-end',gap:8,marginTop:8}}>
+                  <button style={s.btnOutline} onClick={()=>setResolvendo(false)}>Voltar</button>
+                  <button style={s.btn} disabled={ocupado||resposta.trim().length<5} onClick={()=>rpc('chamado_mudar_status',{p_id:c.id,p_status:'resolvido',p_resposta:resposta},()=>{setResolvendo(false);setResposta('');})}>Resolver chamado</button>
+                </div></div>
+            : <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
+                {c.status==='novo'&&<button style={s.btnOutline} disabled={ocupado} onClick={()=>rpc('chamado_mudar_status',{p_id:c.id,p_status:'em_andamento',p_resposta:null})}>Iniciar atendimento</button>}
+                <button style={s.btn} disabled={ocupado} onClick={()=>setResolvendo(true)}>Resolver…</button>
+                {gestor&&<button style={s.btnOutline} disabled={ocupado} onClick={()=>{ if(confirm('Cancelar este chamado?')) rpc('chamado_mudar_status',{p_id:c.id,p_status:'cancelado',p_resposta:null}); }}>Cancelar chamado</button>}
+              </div>)}
+          {solicitante&&!trata&&c.status==='novo'&&<div><button style={s.btnOutline} disabled={ocupado} onClick={()=>{ if(confirm('Cancelar o seu chamado?')) rpc('chamado_mudar_status',{p_id:c.id,p_status:'cancelado',p_resposta:null}); }}>Cancelar meu chamado</button></div>}
+          {(solicitante||gestor)&&c.status==='resolvido'&&(reabrindo
+            ? <div><textarea style={s.input} value={motivo} onChange={e=>setMotivo(e.target.value)} placeholder="Por que a resposta não resolveu?" autoFocus/>
+                <div style={{display:'flex',justifyContent:'flex-end',gap:8,marginTop:8}}>
+                  <button style={s.btnOutline} onClick={()=>setReabrindo(false)}>Voltar</button>
+                  <button style={s.btn} disabled={ocupado||!motivo.trim()} onClick={()=>rpc('chamado_reabrir',{p_id:c.id,p_motivo:motivo},()=>{setReabrindo(false);setMotivo('');})}>Reabrir</button>
+                </div></div>
+            : <div><button style={s.btnOutline} onClick={()=>setReabrindo(true)}>Não resolveu? Reabrir</button></div>)}
+          {msg&&<div style={{color:'#dc2626',fontSize:13}}>{msg}</div>}
+          <div>
+            <div style={{...s.label,marginBottom:8}}>Histórico</div>
+            {eventos.map(ev=><div key={ev.id} style={{borderLeft:`3px solid ${ev.tipo==='resposta'?'#22C55E':ev.tipo==='delegacao'?'#8B5CF6':ev.tipo==='status'?C.acc:C.border}`,paddingLeft:10,marginBottom:8}}>
+              <div style={{fontSize:11,color:C.muted}}><b>{ev.autor_nome||'Sistema'}</b> · {chDataHora(ev.created_at)}{ev.interno&&<span style={{marginLeft:6,background:'#EDE9FE',color:'#6D28D9',borderRadius:4,padding:'0 5px',fontWeight:700,fontSize:10}}>🔒 interno</span>}</div>
+              {ev.texto&&<div style={{fontSize:13,whiteSpace:'pre-wrap'}}>{ev.texto}</div>}
+            </div>)}
+          </div>
+          {(trata||solicitante)&&c.status!=='cancelado'&&<div style={{borderTop:`1px solid ${C.border}`,paddingTop:10}}>
+            <div style={{display:'flex',gap:8}}>
+              <input style={{...s.input,flex:1}} placeholder={trata?'Comentar / pedir informação':'Acrescentar informação'} value={comentario} onChange={e=>setComentario(e.target.value)}
+                onKeyDown={e=>{ if(e.key==='Enter'&&comentario.trim()) rpc('chamado_comentar',{p_id:c.id,p_texto:comentario.trim(),p_interno:interno},()=>setComentario('')); }}/>
+              <button style={s.btn} disabled={ocupado||!comentario.trim()} onClick={()=>rpc('chamado_comentar',{p_id:c.id,p_texto:comentario.trim(),p_interno:interno},()=>setComentario(''))}>Enviar</button>
+            </div>
+            {trata&&<label style={{fontSize:12,color:C.muted,display:'flex',alignItems:'center',gap:6,marginTop:6}}><input type="checkbox" checked={interno} onChange={e=>setInterno(e.target.checked)}/> Interno (quem abriu não vê)</label>}
+          </div>}
+        </div>
+      </ChModal>;
+    }
+
+    function ChamadosPage(){
+      const ini=_chFiltroInicial||{}; _chFiltroInicial=null;
+      const [aba,setAba]=useState(ini.aba||'tratar');
+      const [visao,setVisao]=useState(ini.visao||'abertos');
+      const [meuId,setMeuId]=useState('');
+      const [gestor,setGestor]=useState(false);
+      const [gestorDe,setGestorDe]=useState({});
+      const [chamados,setChamados]=useState([]);
+      const [producao,setProducao]=useState([]);
+      const [carregando,setCarregando]=useState(true);
+      const [erro,setErro]=useState(null);
+      const [busca,setBusca]=useState('');
+      const [novo,setNovo]=useState(false);
+      const [abertoId,setAbertoId]=useState(null);
+      const [verProd,setVerProd]=useState(null);
+      const carregar=useCallback(async()=>{
+        setCarregando(true); setErro(null);
+        try{
+          const [{data:u},pn,ls,pr]=await Promise.all([
+            _supa.auth.getUser(), _supa.rpc('chamados_painel',{p_area:CH_AREA}),
+            _supa.from('chamados').select('*').order('created_at',{ascending:false}).limit(1000),
+            _supa.rpc('chamados_meus_producao'),
+          ]);
+          if(pn.error) throw pn.error; if(ls.error) throw ls.error;
+          setMeuId(u?.user?.id||''); setGestor(!!pn.data?.gestor); setChamados(ls.data||[]); setProducao(pr.error?[]:(pr.data||[]));
+          const areas=[...new Set((ls.data||[]).map(c=>c.area))];
+          const flags=await Promise.all(areas.map(a=>_supa.rpc('chamado_e_gestor',{p_area:a}).then(r=>[a,!!r.data])));
+          setGestorDe(Object.fromEntries(flags));
+        }catch(e){ setErro(chErro(e)); }
+        setCarregando(false);
+      },[]);
+      useEffect(()=>{ carregar(); },[carregar]);
+
+      const paraTratar=chamados.filter(c=>c.area===CH_AREA&&(gestor||c.responsavel_id===meuId));
+      const temTratar=gestor||paraTratar.length>0;
+      const abaEf=temTratar?aba:'meus';
+      const linha=c=>({id:c.id,numero:chNum(c.numero),area:c.area,titulo:c.titulo,prioridade:c.prioridade,status:c.status,prazo:c.prazo,responsavel:c.responsavel_nome,pessoa:c.aberto_por_nome,criado:c.created_at,resolvido_em:c.resolvido_em});
+      const base=abaEf==='tratar'?paraTratar.map(linha):[
+        ...chamados.filter(c=>c.aberto_por_id===meuId).map(linha),
+        ...producao.map(p=>({id:'p:'+p.id,numero:chNum(p.numero,'producao'),area:'producao',titulo:p.titulo,prioridade:p.prioridade,status:p.status,prazo:p.prazo,responsavel:p.responsavel_nome,pessoa:null,criado:p.created_at,resolvido_em:p.resolvido_em,producao:p})),
+      ];
+      const peso={alta:0,media:1,baixa:2};
+      const linhas=base.filter(l=>{ const ab=CH_STATUS[l.status].aberto;
+          return visao==='abertos'?ab:visao==='atrasados'?chAtrasado(l):visao==='sem_responsavel'?(ab&&!l.responsavel):visao==='encerrados'?!ab:true; })
+        .filter(l=>!busca.trim()||`${l.numero} ${l.titulo} ${l.pessoa||''} ${l.responsavel||''}`.toLowerCase().includes(busca.trim().toLowerCase()))
+        .sort((a,b)=>CH_STATUS[a.status].aberto&&CH_STATUS[b.status].aberto
+          ? (Number(chAtrasado(b))-Number(chAtrasado(a))||peso[a.prioridade]-peso[b.prioridade]||(a.prazo||'9').localeCompare(b.prazo||'9'))
+          : b.criado.localeCompare(a.criado));
+      const abertosT=paraTratar.filter(c=>CH_STATUS[c.status].aberto);
+      const sel=abertoId?chamados.find(c=>c.id===abertoId):null;
+      const kpi=(ico,v,r,alerta,f)=><button onClick={()=>{setAba('tratar');setVisao(f);}} style={{...s.card,marginBottom:0,padding:'12px 14px',cursor:'pointer',textAlign:'left',display:'flex',gap:10,alignItems:'center',borderColor:alerta&&v>0?'#FCA5A5':C.border}}>
+        <span style={{fontSize:20}}>{ico}</span><span><div style={{fontSize:22,fontWeight:800,color:alerta&&v>0?'#dc2626':C.text,lineHeight:1}}>{v}</div><div style={{fontSize:11,color:C.muted}}>{r}</div></span></button>;
+      const tab=(id,r)=><button key={id} onClick={()=>setAba(id)} style={{padding:'7px 14px',border:'none',cursor:'pointer',fontWeight:700,fontSize:13,background:abaEf===id?C.pri:'transparent',color:abaEf===id?'#fff':C.muted}}>{r}</button>;
+      return <div>
+        <div style={{display:'flex',justifyContent:'space-between',alignItems:'flex-start',flexWrap:'wrap',gap:12,marginBottom:16}}>
+          <div><div style={{fontSize:20,fontWeight:800,color:C.pri,marginBottom:4}}>🛟 Chamados</div>
+            <div style={{fontSize:13,color:C.muted}}>Peça ajuda a qualquer área (Comercial, RH, Compras, Loja, Produção) e acompanhe a resposta.{temTratar&&` Os chamados para o RH chegam ${gestor?'a você e aos demais administradores':'aqui quando delegados a você'}.`}</div></div>
+          <div style={{display:'flex',gap:8}}>
+            <button style={s.btnOutline} onClick={carregar} disabled={carregando}>↻ Atualizar</button>
+            <button style={s.btn} onClick={()=>setNovo(true)}>+ Novo chamado</button>
+          </div>
+        </div>
+        {temTratar&&<div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(160px,1fr))',gap:10,marginBottom:14}}>
+          {kpi('📥',abertosT.filter(c=>c.status==='novo').length,'Novos',false,'abertos')}
+          {kpi('🔄',abertosT.filter(c=>c.status==='em_andamento').length,'Em andamento',false,'abertos')}
+          {kpi('⚠️',abertosT.filter(chAtrasado).length,'Atrasados',true,'atrasados')}
+          {gestor&&kpi('👤',abertosT.filter(c=>!c.responsavel_id).length,'Sem responsável',false,'sem_responsavel')}
+        </div>}
+        <div style={{...s.card,padding:12,display:'flex',gap:8,flexWrap:'wrap',alignItems:'center'}}>
+          {temTratar&&<div style={{display:'flex',border:`1px solid ${C.border}`,borderRadius:8,overflow:'hidden'}}>{tab('tratar',gestor?'Para o RH':'Delegados a mim')}{tab('meus','Abertos por mim')}</div>}
+          <select style={s.select} value={visao} onChange={e=>setVisao(e.target.value)}>
+            <option value="abertos">Abertos</option><option value="atrasados">Atrasados</option>
+            {abaEf==='tratar'&&gestor&&<option value="sem_responsavel">Sem responsável</option>}
+            <option value="encerrados">Encerrados</option><option value="todos">Todos</option>
+          </select>
+          <input style={{...s.input,flex:1,minWidth:200,width:'auto'}} placeholder="🔍 Buscar por assunto, pessoa ou número" value={busca} onChange={e=>setBusca(e.target.value)}/>
+        </div>
+        {erro&&<div style={{color:'#dc2626',fontSize:13,marginBottom:12}}>{erro}</div>}
+        {carregando&&!chamados.length ? <div style={{...s.card,textAlign:'center',color:C.muted}}>Carregando…</div>
+        : linhas.length===0 ? <div style={{...s.card,textAlign:'center',color:C.muted}}>🛟<br/>{abaEf==='tratar'?'Nenhum chamado nesta visão.':'Você não tem chamados nesta visão. Use “Novo chamado” para pedir algo a outra área.'}</div>
+        : <div style={{...s.card,padding:0,overflowX:'auto'}}><table style={s.table}>
+            <thead><tr><th style={s.th}>Nº</th><th style={s.th}>Assunto</th><th style={s.th}>{abaEf==='tratar'?'Aberto por':'Área'}</th><th style={s.th}>Prioridade</th><th style={s.th}>Prazo</th><th style={s.th}>Responsável</th><th style={s.th}>Status</th></tr></thead>
+            <tbody>{linhas.map(l=><tr key={l.id} style={{cursor:'pointer'}} onClick={()=>l.producao?setVerProd(l.producao):setAbertoId(l.id)}>
+              <td style={{...s.td,color:C.muted,whiteSpace:'nowrap'}}>{l.numero}</td>
+              <td style={{...s.td,fontWeight:700,maxWidth:340}}>{l.titulo}</td>
+              <td style={s.td}>{abaEf==='tratar'?l.pessoa:chArea(l.area)}</td>
+              <td style={s.td}>{chPill(CH_PRIO[l.prioridade])}</td>
+              <td style={{...s.td,whiteSpace:'nowrap',color:chAtrasado(l)?'#dc2626':C.text,fontWeight:chAtrasado(l)?800:400}}>{CH_STATUS[l.status].aberto?chData(l.prazo):chData(l.resolvido_em)}</td>
+              <td style={{...s.td,color:l.responsavel?C.text:C.muted}}>{l.responsavel||'—'}</td>
+              <td style={s.td}>{chPill(CH_STATUS[l.status])}</td>
+            </tr>)}</tbody></table></div>}
+        {novo&&<NovoChamadoRH onFechar={()=>setNovo(false)} onSalvo={()=>{setAba('meus');carregar();}}/>}
+        {sel&&<ChamadoDetalheRH key={sel.updated_at} chamado={sel} meuId={meuId} gestor={sel.area===CH_AREA?gestor:!!gestorDe[sel.area]} onFechar={()=>setAbertoId(null)} onMudou={carregar}/>}
+        {verProd&&<ChModal titulo={<div><div style={{fontSize:11,color:C.muted}}>{chNum(verProd.numero,'producao')} · para Produção</div>{verProd.titulo}</div>} onFechar={()=>setVerProd(null)}>
+          <div style={{display:'flex',flexDirection:'column',gap:10,fontSize:13}}>
+            <div style={{display:'flex',gap:6}}>{chPill(CH_STATUS[verProd.status])}{chPill(CH_PRIO[verProd.prioridade])}{chAtrasado(verProd)&&chPill({bg:'#FEE2E2',fg:'#B91C1C'},'⚠ Atrasado')}</div>
+            <div style={{color:C.muted}}>Prazo {chData(verProd.prazo)} · Responsável {verProd.responsavel_nome||'—'}</div>
+            {verProd.descricao&&<div style={{whiteSpace:'pre-wrap'}}>{verProd.descricao}</div>}
+            {verProd.resposta&&<div style={{border:'1px solid #86EFAC',background:'#F0FDF4',color:'#14532D',borderRadius:10,padding:12}}><b>Devolutiva{verProd.resolvido_por_nome?` de ${verProd.resolvido_por_nome}`:''}:</b><div style={{whiteSpace:'pre-wrap'}}>{verProd.resposta}</div></div>}
+          </div>
+        </ChModal>}
+      </div>;
+    }
+
+    /** Card do dashboard: chamados para tratar no RH (novos, em andamento, atrasados) e os que a pessoa abriu. */
+    function ChamadosCard({onNavegar}){
+      const [p,setP]=useState(null);
+      const [falhou,setFalhou]=useState(false);
+      const [novo,setNovo]=useState(false);
+      const carregar=useCallback(()=>{ _supa.rpc('chamados_painel',{p_area:CH_AREA}).then(({data,error})=>{ if(error) setFalhou(true); else { setP(data); setFalhou(false); } }); },[]);
+      useEffect(()=>{ carregar(); const t=setInterval(carregar,120000); return ()=>clearInterval(t); },[carregar]);
+      if(falhou&&!p) return null;
+      const ir=(aba,visao)=>{ _chFiltroInicial={aba,visao}; onNavegar('chamados'); };
+      const t=p&&p.tratar, m=p&&p.meus;
+      const trata=!!p&&(p.gestor||(t&&(t.novos+t.andamento)>0));
+      const num=(v,r,alerta,fn)=><button onClick={fn} style={{flex:1,textAlign:'left',cursor:'pointer',borderRadius:9,padding:'8px 10px',border:`1px solid ${alerta&&v>0?'#FCA5A5':C.border}`,background:alerta&&v>0?'#FEF2F2':'transparent'}}>
+        <div style={{fontSize:20,fontWeight:800,lineHeight:1,color:alerta&&v>0?'#dc2626':C.text}}>{alerta&&v>0?'⚠ ':''}{v}</div><div style={{fontSize:11,color:C.muted,marginTop:2}}>{r}</div></button>;
+      const sub=txt=><div style={{fontSize:10,fontWeight:700,color:C.muted,textTransform:'uppercase',letterSpacing:'0.05em',marginBottom:6}}>{txt}</div>;
+      return <div style={s.card}>
+        <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:12}}>
+          <div style={{...s.cardTitle,marginBottom:0,cursor:'pointer'}} onClick={()=>ir(trata?'tratar':'meus','abertos')}>🛟 Chamados →</div>
+          <button style={{...s.btnOutline,padding:'5px 10px',fontSize:12}} onClick={()=>setNovo(true)}>+ Abrir chamado</button>
+        </div>
+        {!p ? <div style={{color:C.muted,fontSize:13}}>Carregando…</div> : <div style={{display:'flex',flexDirection:'column',gap:12}}>
+          {trata&&t&&<div>{sub(<>{p.gestor?'Para o RH':'Delegados a mim'}{p.gestor&&t.sem_responsavel>0&&<span style={{color:'#B45309',textTransform:'none'}}> · {t.sem_responsavel} sem responsável</span>}</>)}
+            <div style={{display:'flex',gap:8}}>
+              {num(t.novos,'Novos',false,()=>ir('tratar',p.gestor&&t.sem_responsavel?'sem_responsavel':'abertos'))}
+              {num(t.andamento,'Em andamento',false,()=>ir('tratar','abertos'))}
+              {num(t.atrasados,'Atrasados',true,()=>ir('tratar','atrasados'))}
+            </div></div>}
+          <div>{sub('Abertos por mim')}
+            {m&&m.pendentes+m.respondidos_7d>0 ? <div style={{display:'flex',gap:8}}>
+              {num(m.pendentes,'Aguardando',false,()=>ir('meus','abertos'))}
+              {num(m.atrasados,'Atrasados',true,()=>ir('meus','atrasados'))}
+              {num(m.respondidos_7d,'Respondidos (7 dias)',false,()=>ir('meus','encerrados'))}
+            </div> : <div style={{fontSize:13,color:C.muted}}>Nenhum chamado em aberto. Precisa de algo do Comercial, Compras, Loja ou Produção? Abra um chamado.</div>}
+          </div>
+        </div>}
+        {novo&&<NovoChamadoRH onFechar={()=>setNovo(false)} onSalvo={carregar}/>}
+      </div>;
+    }
+    /* CHAMADOS:FIM */
+
     function SolicitarCompra({usuario,perfil}){
       const [aberto,setAberto]=useState(false);
       const vazio={item:"",setor:"RH",quantidade:"",unidade:"un",prazo:"",prioridade:"media",observacao:""};
@@ -16267,6 +16583,7 @@
       const paginasPermitidas = isAdmin
         ? ['dashboard','colaboradores','vt','folha','ferias','atestados','ponto','adiantamentos','compras','exames','normas','funcoes','recrutamento','relatorios','orcamento','termos','acessos','ajuda','config','comissoes','ouvidoria']
         : [...(perfil?.paginas||['dashboard']),'ajuda'];
+      paginasPermitidas.push('chamados'); // chamados entre áreas: todo usuário do RH abre e acompanha
 
       const navItems=[
         {k:'dashboard',l:'🏠 Início'},
@@ -16286,6 +16603,7 @@
         {k:'ponto',l:'📋 Banco de Ponto'},
         {k:'comissoes',l:'💰 Comissões'},
         {k:'ouvidoria',l:'📢 Ouvidoria'},
+        {k:'chamados',l:'🛟 Chamados'},
         {k:'termos',l:'📝 Termos'},
         {k:'acessos',l:'🔐 Acessos'},
         {k:'ajuda',l:'❓ Ajuda'},
@@ -16349,6 +16667,7 @@
               {page==="ponto"&&<PontoPage colabAPI={colabAPI} empresaId={empresaId} isAdmin={isAdmin}/>}
               {page==="comissoes"&&<ComissoesPage colabAPI={colabAPI} empresaId={empresaId}/>}
               {page==="ouvidoria"&&<OuvidoriaPage empresaId={empresaId}/>}
+              {page==="chamados"&&<ChamadosPage/>}
               {page==="termos"&&<TermosPage colabAPI={colabAPI} empresaId={empresaId}/>}
               {page==="acessos"&&<AcessosPage perfil={perfil} empresaId={empresaId}/>}
               {page==="config"&&isAdmin&&<ConfiguracoesPage empresa={empresa} setEmpresa={setEmpresa} responsavel={responsavel} setResponsavel={setResponsavel} passagemStr={passagemStr} setPassagemStr={setPassagemStr} empresaId={empresaId} valorDSR={valorDSR} setValorDSR={setValorDSR}/>}
