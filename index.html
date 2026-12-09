@@ -265,8 +265,8 @@
       _ouvLinha(ctx, o.empresa || 'Lumar Alimentos \u00B7 Cantina em Casa', cx, 38 * u, 180 * u, 6.5 * u, false, '#E7D9A3');
       // chamada
       _ouvLinha(ctx, '🗣️ Sua voz é importante para nós!', cx, 58 * u, 186 * u, 9.6 * u, true, VERDE);
-      var yIntro = _ouvParagrafo(ctx, 'Este canal foi criado para você expressar opiniões, sugestões, dúvidas, reclamações ou relatar situações do ambiente de trabalho.', cx, 68 * u, 172 * u, 6 * u, 6.8 * u, false, CINZA);
-      var ySub = yIntro + 7.6 * u;
+      var yIntro = _ouvParagrafo(ctx, 'Este canal foi criado para você expressar opiniões, sugestões, dúvidas, reclamações ou relatar situações do ambiente de trabalho.', cx, 68 * u, 172 * u, 6 * u, 7.8 * u, false, CINZA);
+      var ySub = yIntro + 7 * u;
       _ouvLinha(ctx, 'Você pode relatar, por exemplo:', cx, ySub, 172 * u, 6.6 * u, true, VERDE2);
       // lista do que pode ser comunicado
       var bullets = [
@@ -277,14 +277,14 @@
         'Riscos à saúde física ou emocional',
         'Sugestões de melhoria para o ambiente',
       ];
-      var xEsq = cx - 86 * u, yBullets = ySub + 6 * u, passoBullet = 6.3 * u;
+      var xEsq = cx - 86 * u, yBullets = ySub + 7 * u, passoBullet = 7.2 * u;
       for (var i = 0; i < bullets.length; i++) {
         var yb = yBullets + i * passoBullet;
         ctx.fillStyle = DOURADO; ctx.beginPath(); ctx.arc(xEsq, yb - 1.8 * u, 1.6 * u, 0, Math.PI * 2); ctx.fill();
         _ouvLinhaEsq(ctx, bullets[i], xEsq + 6 * u, yb, 160 * u, 5.6 * u, false, CINZA);
       }
       // cartao do QR
-      var cartao = 60 * u, cxq = cx - cartao / 2, cyq = yBullets + (bullets.length - 1) * passoBullet + 8 * u;
+      var cartao = 58 * u, cxq = cx - cartao / 2, cyq = yBullets + (bullets.length - 1) * passoBullet + 8 * u;
       ctx.fillStyle = '#FFFFFF'; _ouvRetanguloRedondo(ctx, cxq, cyq, cartao, cartao, 5 * u); ctx.fill();
       ctx.strokeStyle = DOURADO; ctx.lineWidth = 1.4 * u; _ouvRetanguloRedondo(ctx, cxq, cyq, cartao, cartao, 5 * u); ctx.stroke();
       var n = matriz.length, area = cartao - 14 * u;
@@ -293,7 +293,7 @@
       // instrução + endereço
       var yInstr = cyq + cartao + 8 * u;
       _ouvLinha(ctx, 'Aponte a câmera do celular para o QR Code', cx, yInstr, 180 * u, 7 * u, true, VERDE);
-      _ouvLinha(ctx, ouvidoriaUrlCurta(o.url || OUV_URL_PADRAO), cx, yInstr + 7.2 * u, 180 * u, 6.4 * u, true, '#8B6914');
+      _ouvLinha(ctx, ouvidoriaUrlCurta(o.url || OUV_URL_PADRAO), cx, yInstr + 7.5 * u, 180 * u, 6.4 * u, true, '#8B6914');
       // passos
       var passos = [['1', 'Escaneie o QR Code'], ['2', 'Relate o que aconteceu'], ['3', 'Guarde o protocolo']];
       var yPassos = yInstr + 14 * u;
@@ -301,13 +301,13 @@
         var px = (35 + pi * 70) * u;
         ctx.fillStyle = VERDE; ctx.beginPath(); ctx.arc(px, yPassos, 5.4 * u, 0, Math.PI * 2); ctx.fill();
         _ouvLinha(ctx, passos[pi][0], px, yPassos + 2 * u, 10 * u, 6.8 * u, true, '#FFFFFF');
-        _ouvParagrafo(ctx, passos[pi][1], px, yPassos + 10.5 * u, 60 * u, 4.6 * u, 5.4 * u, false, CINZA);
+        _ouvParagrafo(ctx, passos[pi][1], px, yPassos + 11 * u, 60 * u, 5 * u, 5.8 * u, false, CINZA);
       }
       // sigilo e compromisso
-      var ySig = yPassos + 16 * u;
+      var ySig = yPassos + 20 * u;
       _ouvLinha(ctx, '🔒 Sigilo e nosso compromisso', cx, ySig, 180 * u, 7 * u, true, VERDE);
-      var yComp = _ouvParagrafo(ctx, 'Toda manifestação é tratada com responsabilidade, discrição e confidencialidade. Queremos um ambiente de trabalho mais seguro, respeitoso e acolhedor para todos.', cx, ySig + 9 * u, 172 * u, 5.6 * u, 6.2 * u, false, CINZA);
-      _ouvLinha(ctx, 'Não tenha medo de falar — sua voz faz a diferença!', cx, yComp + 6 * u, 182 * u, 6.4 * u, true, VERDE2);
+      var yComp = _ouvParagrafo(ctx, 'Toda manifestação é tratada com responsabilidade e confidencialidade. Queremos um ambiente mais seguro, respeitoso e acolhedor para todos.', cx, ySig + 9.5 * u, 172 * u, 5.6 * u, 7.2 * u, false, CINZA);
+      _ouvLinha(ctx, 'Não tenha medo de falar — sua voz faz a diferença!', cx, yComp + 7.5 * u, 182 * u, 6.4 * u, true, VERDE2);
       // rodapé
       ctx.fillStyle = VERDE; ctx.fillRect(0, 280 * u, W, 17 * u);
       _ouvLinha(ctx, 'Não grava seu nome, telefone, IP nem localização · NR-1 e Lei 14.457', cx, 290.5 * u, 190 * u, 4.4 * u, false, '#E7D9A3');
