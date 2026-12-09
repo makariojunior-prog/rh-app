@@ -88,3 +88,9 @@ registrado, **avise o usuário** (uma frase) e ofereça atualizar o mapa e o tot
 de ~80 linhas, avise também.
 
 Ouvidoria: OuvidoriaPage tem a aba **QR Code / Cartaz** (QR do formul�rio p�blico, cartaz A4 em PNG/PDF e QR avulso em PNG/PDF vetorial). O desenho fica no bloco puro CARTAZ:INICIO/FIM do <head> (testes em scripts/cartaz.test.mjs); o QR vem do qrcode-generator (CDN sob demanda, devDependency s� para os testes). Subdom�nio ouvidoria.cantinaemcasa.com reescreve tudo para /ouvidoria/index.html (ercel.json).
+
+## Chamados entre áreas
+
+Módulo compartilhado com Comercial, RH, Compras, Loja e Produção: tabelas `chamados`/`chamado_eventos` e funções
+`chamado_*` (migration e doc no repo `comercial-crm`, `docs/CHAMADOS.md`; não crie cópia da migration aqui). Código: `index.html`, bloco `CHAMADOS:INICIO/FIM` (página `chamados`, card no Dashboard).
+Os componentes são cópias entre os apps: ao mudar aqui, replique nos outros.
