@@ -15490,28 +15490,29 @@
       const ir=(aba,visao)=>{ _chFiltroInicial={aba,visao}; onNavegar('chamados'); };
       const t=p&&p.tratar, m=p&&p.meus;
       const trata=!!p&&(p.gestor||(t&&(t.novos+t.andamento)>0));
-      const num=(v,r,alerta,fn)=><button onClick={fn} style={{flex:1,textAlign:'left',cursor:'pointer',borderRadius:9,padding:'8px 10px',border:`1px solid ${alerta&&v>0?'#FCA5A5':C.border}`,background:alerta&&v>0?'#FEF2F2':'transparent'}}>
-        <div style={{fontSize:20,fontWeight:800,lineHeight:1,color:alerta&&v>0?'#dc2626':C.text}}>{alerta&&v>0?'⚠ ':''}{v}</div><div style={{fontSize:11,color:C.muted,marginTop:2}}>{r}</div></button>;
-      const sub=txt=><div style={{fontSize:10,fontWeight:700,color:C.muted,textTransform:'uppercase',letterSpacing:'0.05em',marginBottom:6}}>{txt}</div>;
-      return <div style={s.card}>
-        <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:12}}>
-          <div style={{...s.cardTitle,marginBottom:0,cursor:'pointer'}} onClick={()=>ir(trata?'tratar':'meus','abertos')}>🛟 Chamados →</div>
-          <button style={{...s.btnOutline,padding:'5px 10px',fontSize:12}} onClick={()=>setNovo(true)}>+ Abrir chamado</button>
+      const num=(v,r,alerta,fn)=><button key={r} onClick={fn} style={{display:'flex',alignItems:'center',gap:4,cursor:'pointer',borderRadius:7,padding:'2px 8px',fontSize:12,color:alerta&&v>0?'#dc2626':C.muted,border:`1px solid ${alerta&&v>0?'#FCA5A5':C.border}`,background:alerta&&v>0?'#FEF2F2':'transparent'}}>
+        {alerta&&v>0?'⚠':''}<b style={{fontSize:14,lineHeight:1,color:alerta&&v>0?'#dc2626':C.text}}>{v}</b> {r}</button>;
+      const linha=(titulo,aviso,filhos)=><div style={{display:'flex',flexWrap:'wrap',alignItems:'center',gap:'4px 8px'}}>
+        <div style={{width:112,flexShrink:0,fontSize:10,fontWeight:700,color:C.muted,textTransform:'uppercase',letterSpacing:'0.05em',whiteSpace:'nowrap',overflow:'hidden',textOverflow:'ellipsis'}} title={titulo}>{titulo}</div>
+        <div style={{display:'flex',flexWrap:'wrap',alignItems:'center',gap:6}}>{filhos}</div>
+        {aviso&&<span style={{fontSize:11,color:'#B45309'}}>· {aviso}</span>}
+      </div>;
+      return <div style={{...s.card,padding:'10px 12px'}}>
+        <div style={{display:'flex',justifyContent:'space-between',alignItems:'center'}}>
+          <div style={{...s.cardTitle,marginBottom:0,fontSize:12,cursor:'pointer'}} onClick={()=>ir(trata?'tratar':'meus','abertos')}>🛟 Chamados →</div>
+          <button style={{...s.btnOutline,padding:'2px 8px',fontSize:12}} onClick={()=>setNovo(true)}>+ Abrir</button>
         </div>
-        {!p ? <div style={{color:C.muted,fontSize:13}}>Carregando…</div> : <div style={{display:'flex',flexDirection:'column',gap:12}}>
-          {trata&&t&&<div>{sub(<>{p.gestor?'Para o RH':'Delegados a mim'}{p.gestor&&t.sem_responsavel>0&&<span style={{color:'#B45309',textTransform:'none'}}> · {t.sem_responsavel} sem responsável</span>}</>)}
-            <div style={{display:'flex',gap:8}}>
-              {num(t.novos,'Novos',false,()=>ir('tratar',p.gestor&&t.sem_responsavel?'sem_responsavel':'abertos'))}
-              {num(t.andamento,'Em andamento',false,()=>ir('tratar','abertos'))}
-              {num(t.atrasados,'Atrasados',true,()=>ir('tratar','atrasados'))}
-            </div></div>}
-          <div>{sub('Abertos por mim')}
-            {m&&m.pendentes+m.respondidos_7d>0 ? <div style={{display:'flex',gap:8}}>
-              {num(m.pendentes,'Aguardando',false,()=>ir('meus','abertos'))}
-              {num(m.atrasados,'Atrasados',true,()=>ir('meus','atrasados'))}
-              {num(m.respondidos_7d,'Respondidos (7 dias)',false,()=>ir('meus','encerrados'))}
-            </div> : <div style={{fontSize:13,color:C.muted}}>Nenhum chamado em aberto. Precisa de algo do Comercial, Compras, Loja ou Produção? Abra um chamado.</div>}
-          </div>
+        {!p ? <div style={{color:C.muted,fontSize:12,marginTop:6}}>Carregando…</div> : <div style={{display:'flex',flexDirection:'column',gap:4,marginTop:6}}>
+          {trata&&t&&linha(p.gestor?'Para o RH':'Delegados a mim',p.gestor&&t.sem_responsavel>0?`${t.sem_responsavel} sem resp.`:null,<>
+            {num(t.novos,'novos',false,()=>ir('tratar',p.gestor&&t.sem_responsavel?'sem_responsavel':'abertos'))}
+            {num(t.andamento,'em andamento',false,()=>ir('tratar','abertos'))}
+            {num(t.atrasados,'atrasados',true,()=>ir('tratar','atrasados'))}
+          </>)}
+          {linha('Abertos por mim',null,m&&m.pendentes+m.respondidos_7d>0 ? <>
+            {num(m.pendentes,'aguardando',false,()=>ir('meus','abertos'))}
+            {num(m.atrasados,'atrasados',true,()=>ir('meus','atrasados'))}
+            {num(m.respondidos_7d,'respondidos 7d',false,()=>ir('meus','encerrados'))}
+          </> : <span style={{fontSize:12,color:C.muted}}>Nenhum em aberto</span>)}
         </div>}
         {novo&&<NovoChamadoRH onFechar={()=>setNovo(false)} onSalvo={carregar}/>}
       </div>;
