@@ -77,9 +77,9 @@ test('cartaz A4: desenha o QR dentro da página e escreve o endereço e os texto
   const ctx = ctxFalso();
   C.desenharCartazOuvidoria(ctx, W, H, m, { url: URL_OUV });
   const textos = ctx.chamadas.filter((c) => c[0] === 'fillText').map((c) => c[1]);
-  assert.ok(textos.includes('CANAL DE OUVIDORIA'));
+  assert.ok(textos.includes('CANAL DE COMUNICAÇÃO'));
   assert.ok(textos.includes('ouvidoria.cantinaemcasa.com'));
-  assert.ok(textos.includes('Lumar Alimentos · Cantina em Casa')); // padrão
+  assert.ok(textos.includes('Cantina em Casa')); // padrão
   assert.ok(textos.some((t) => /Aponte a câmera/.test(t)));
   assert.ok(textos.some((t) => /Não grava seu nome/.test(t)));
   // todo texto cabe na largura (nada cortado nas bordas)
