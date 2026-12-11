@@ -1,7 +1,7 @@
 # CLAUDE.md
 
 SPA de RH da **Cantina em Casa / Lumar Alimentos**, em um único arquivo: `index.html`
-(~16.000 linhas, 1,1 MB). Interface e lógica em português (BR).
+(~17.300 linhas, 1,2 MB). Interface e lógica em português (BR).
 
 ## ⚠️ Como trabalhar no index.html
 
@@ -10,20 +10,26 @@ leia com `offset`/`limit`. As linhas abaixo são aproximadas (o arquivo cresce):
 Edições: `Edit` pontual; não reescreva blocos grandes.
 
 Mapa (linha aprox.): constantes/Supabase 1–135 · cartaz Ouvidoria `CARTAZ:INICIO/FIM` 150 · painel do ponto
-`PONTOVIVO:INICIO/FIM` 284 · utilitários 480–1070 (`fmtBRL` 482, `enviarArquivoRH` 518, `preencherTermo` 543,
-`parseCSV` 609, `parsePontoDetalhado` 646, `upsertRegistrosPonto` 672, `calcINSS` 751, `calcFGTS` 770,
-`calcPericulosidade` 773, exportação Domínio `DOMINIO:INICIO/FIM` 895–1070) · `DashboardPage` 1119 ·
-`AjudaPage` 1751 · `LoginPage` 2000 · `DocumentosColaborador` 2256 · `ColaboradoresPage` 2429 ·
-`AcessosPage` 3440 · `AtestadosPage` 3784 · `FeriasPage` 4000 · `RecrutamentoPage` 4268
-(`CampanhasRecrutamentoTab` 5123: publicar/pausar/excluir, ajuste da arte pela IA, alertas e análise de
+`PONTOVIVO:INICIO/FIM` 317 · horários com vigência e comunicado à Contabilidade `HORARIOS:INICIO/FIM` 443–695
+(testes em `scripts/horarios.test.mjs`) · utilitários 700–1400 (`fmtBRL` 791, `enviarArquivoRH` 827,
+`preencherTermo` 852, `parseCSV` 938, `parsePontoDetalhado` 975, `upsertRegistrosPonto` 1001, `calcINSS` 1080,
+`calcFGTS` 1099, `calcPericulosidade` 1102, exportação Domínio `DOMINIO:INICIO/FIM` 1224–1399) ·
+`DashboardPage` 1508 · `AjudaPage` 2237 · `LoginPage` 2486 · `DocumentosColaborador` 2742 ·
+`HorariosCargaModal` 2966 (📥 Carga de horários) · `ColaboradoresPage` 3095 · `AcessosPage` 4278 ·
+`AtestadosPage` 4622 · `FeriasPage` 4838 · `RecrutamentoPage` 5106
+(`CampanhasRecrutamentoTab` 5961: publicar/pausar/excluir, ajuste da arte pela IA, alertas e análise de
 desempenho; arte Feed/Story desenhada em canvas por `renderizarArteNoCanvas`, com quebra de linha/auto-fonte) ·
-`AdiantamentosPage` 7148 · `GratificacoesTab` 7636 · `RelatoriosPage` 7990 · `ComprasPage` 8377 ·
-`FuncoesPage` 8685 · `DocumentosLegaisEmpresa` 9058 · `NormasPage` 9175 · `ExamesPage` 9479 ·
-`PontoAoVivo` 10759 (aba 📡 Hoje) · `PontoPage` 10920 · `TermosPage` 11299 · `ModalExportacaoDominio` 11561 ·
-`FolhaPage` 11834 (`calcularColab` ~12294) · `PainelColaborador` 13451 · `OrcamentoPage` 13595 ·
-`ConfiguracoesPage` 13767 · `OuvidoriaPage` 13821 · `ComissoesPage` 14305 · `NoticiasTicker` 14771 ·
-`SolicitarCompra` 14837 (botão do cabeçalho, envia ao app de Compras) · `App()` 14896 (login, sidebar
-fixa/recolhível, roteamento, VT).
+`AdiantamentosPage` 7986 · `GratificacoesTab` 8474 · `RelatoriosPage` 8828 · `ComprasPage` 9215 ·
+`FuncoesPage` 9523 · `DocumentosLegaisEmpresa` 9896 · `NormasPage` 10013 · `ExamesPage` 10317 ·
+`PontoAoVivo` 11635 (aba 📡 Hoje) · `PontoPage` 11769 · `TermosPage` 12148 · `ModalExportacaoDominio` 12410 ·
+`FolhaPage` 12683 (`calcularColab` ~13143) · `PainelColaborador` 14301 · `OrcamentoPage` 14445 ·
+`ConfiguracoesPage` 14777 · `OuvidoriaPage` 14833 · `ComissoesPage` 15319 · `NoticiasTicker` 15785 ·
+`CHAMADOS:INICIO/FIM` 15851–16164 · `SolicitarCompra` 16166 (botão do cabeçalho, envia ao app de Compras) ·
+`App()` 16225 (login, sidebar fixa/recolhível, roteamento, VT).
+
+Horários: histórico por vigência na tabela `colaborador_horarios` (`colaborador_id` é texto; linha-base `2000-01-01`);
+`pvJornadaEm(c, iso)` resolve a jornada pela data. O comunicado à Contabilidade sai só por clique de admin, pela ação
+`comunicado_horario` da edge function `rh-alerta-ponto` (número em `rh_alerta_ponto_config.contabilidade_numero`).
 
 Vagas públicas: o site (Vercel, projeto `vagas-cantina`) está no repo `vagas-cantina`; `/vagas` aqui só redireciona para ele
 (candidatos anônimos → `candidatos` + bucket `curriculos`). Migrations do RH em `supabase/migrations/`
