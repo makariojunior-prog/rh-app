@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex, nofollow">
-<title>Canal de Ouvidoria e Denúncias · Cantina em Casa / Lumar</title>
+<title>Canal de Comunicação · Cantina em Casa</title>
 <style>
   *{box-sizing:border-box}
   body{margin:0;background:#F4F1EA;color:#1f2a24;font-family:'Segoe UI',system-ui,sans-serif;line-height:1.45}
@@ -57,8 +57,8 @@
 </head>
 <body>
 <header>
-  <h1>📢 Canal de Ouvidoria e Denúncias</h1>
-  <p>Cantina em Casa · Lumar Alimentos · NR-1 e Lei 14.457</p>
+  <h1>📢 Canal de Comunicação</h1>
+  <p>Cantina em Casa · NR-1 e Lei 14.457</p>
 </header>
 <main id="app"></main>
 <footer>Canal seguro e confidencial (NR-1 / CIPA). Não grava seu nome, telefone, IP nem localização.</footer>
@@ -138,7 +138,7 @@
       '<select id="categoria"><option value="">Selecione o tema…</option>' +
       CATEGORIAS.map(function (c) { return '<option value="' + c[0] + '">' + esc(c[1]) + '</option>'; }).join('') +
       '</select>' +
-      '<label class="t" for="empresa">Empresa *</label><select id="empresa"><option value="lumar">Lumar Alimentos (fábrica)</option><option value="cantina">Cantina em Casa</option></select>' +
+      '<label class="t" for="empresa">Empresa *</label><select id="empresa"><option value="cantina">Cantina em Casa</option></select>' +
       '<label class="t" for="setor">Setor relacionado *</label><select id="setor">' + SETORES.map(function (s) { return '<option>' + esc(s) + '</option>'; }).join('') + '</select>' +
       '<label class="t" for="desc">Conte o que aconteceu *</label><textarea id="desc" maxlength="5000" placeholder="Escreva com calma: o quê, onde, quando e quem presenciou (se souber)…"></textarea><div class="cont"><span id="n">0</span>/5000</div>' +
       '<label class="t">Fotos ou evidências <span class="opcional">(opcional, até ' + MAX_FOTOS + ')</span></label><input type="file" id="arq" accept="image/*" multiple><div class="fotos" id="fotos"></div><p class="dica">Os dados da foto (local e aparelho) são apagados antes do envio.</p>' +

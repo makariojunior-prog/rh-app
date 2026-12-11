@@ -148,7 +148,7 @@
     }
 
     // ===== CARTAZ:INICIO =====
-    // QR Code + cartaz A4 da Ouvidoria (tela 📢 Ouvidoria › aba QR Code / Cartaz). Bloco puro (sem React,
+    // QR Code + cartaz A4 do Canal de Comunicação (tela 📢 Canal de Comunicação › aba QR Code / Cartaz). Bloco puro (sem React,
     // DOM ou Supabase): scripts/cartaz.mjs o recorta e testa exatamente este código.
     var OUV_URL_PADRAO = 'https://ouvidoria.cantinaemcasa.com/';
     var _qrPromise = null;
@@ -1528,7 +1528,7 @@
                   { icon:"🏥", valor:totalAusentes, label:"Ausentes hoje", cor:totalAusentes>0?C.danger:C.green, bg:totalAusentes>0?"#FEF2F2":"#F0FDF4" },
                   { icon:"📋", valor:experiencias.filter(e=>e.diff>=0&&e.diff<=7).length, label:"Experiências vencendo", cor:experiencias.filter(e=>e.diff>=0&&e.diff<=7).length>0?C.amber:C.green, bg:experiencias.filter(e=>e.diff>=0&&e.diff<=7).length>0?C.amberBg:"#F0FDF4" },
                   { icon:"📥", valor:curriculosPorDia.reduce((t,d)=>t+d.n,0), label:"Currículos novos (7 dias)", cor:C.green, bg:C.greenBg },
-                  { icon:"📢", valor:kpis.ouvidoriaNovas, label:kpis.ouvidoriaNovas>0?`Ouvidoria (${kpis.ouvidoriaNovas===1?'nova':'novas'}) →`:"Ouvidoria (em dia) →", cor:kpis.ouvidoriaNovas>0?C.danger:C.green, bg:kpis.ouvidoriaNovas>0?"#FEF2F2":"#F0FDF4", destino:"ouvidoria", destaque:kpis.ouvidoriaNovas>0 },
+                  { icon:"📢", valor:kpis.ouvidoriaNovas, label:kpis.ouvidoriaNovas>0?`Canal de Comunicação (${kpis.ouvidoriaNovas===1?'nova':'novas'}) →`:"Canal de Comunicação (em dia) →", cor:kpis.ouvidoriaNovas>0?C.danger:C.green, bg:kpis.ouvidoriaNovas>0?"#FEF2F2":"#F0FDF4", destino:"ouvidoria", destaque:kpis.ouvidoriaNovas>0 },
                 ].map((k,i)=>(
                   <div key={i} onClick={k.destino&&onNavegar?()=>onNavegar(k.destino):undefined} role={k.destino?"button":undefined} tabIndex={k.destino?0:undefined} onKeyDown={k.destino&&onNavegar?(e=>{if(e.key==="Enter"||e.key===" ")onNavegar(k.destino);}):undefined} style={{background:k.bg,borderRadius:10,padding:"8px 12px",border:k.destaque?`1.5px solid ${C.danger}`:`1px solid ${C.border}`,display:"flex",alignItems:"center",gap:12,cursor:k.destino&&onNavegar?"pointer":"default"}}>
                     <div style={{fontSize:18,lineHeight:1}}>{k.icon}</div>
@@ -3674,7 +3674,7 @@
           {k:'orcamento',    l:'📊 Orçamento Folha'},
           {k:'relatorios',   l:'📈 Relatórios'},
           {k:'comissoes',    l:'💰 Comissões'},
-          {k:'ouvidoria',    l:'📢 Ouvidoria'},
+          {k:'ouvidoria',    l:'📢 Canal de Comunicação'},
           {k:'termos',       l:'📝 Termos de Assinatura'},
         ];
 
@@ -14367,7 +14367,7 @@
 
       const exportarResumo=()=>{
         const L=[]; const q=(v)=>`"${String(v==null?'':v).replace(/"/g,'""')}"`;
-        L.push(['Relatório Ouvidoria / NR-1 (PGR & CIPA)',mesRel].map(q).join(';'));
+        L.push(['Relatório Canal de Comunicação / NR-1 (PGR & CIPA)',mesRel].map(q).join(';'));
         L.push(['Total no mês',rel.total].map(q).join(';'));
         L.push(['Pendentes',rel.pendentes].map(q).join(';'));
         L.push(['Fora do prazo (30 dias)',rel.atrasadas].map(q).join(';'));
@@ -14394,7 +14394,7 @@
           ].map(q).join(';')));
         }
         const blob=new Blob(["\uFEFF"+L.join('\r\n')],{type:'text/csv;charset=utf-8;'});
-        const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download=`ouvidoria_nr1_${mesRel}.csv`; a.click();
+        const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download=`canal_comunicacao_nr1_${mesRel}.csv`; a.click();
         setTimeout(()=>URL.revokeObjectURL(a.href),2000);
       };
 
@@ -14415,25 +14415,25 @@
       },[aba,qrMatriz,qrEmpresa,qrUrl]);
       const atualizarCartaz=()=>{ setQrErro(null); setQrTentativa(t=>t+1); };
       const baixarBlob=(blob,nome)=>{ const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download=nome; document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(a.href),3000); };
-      const baixarCartazPng=()=>{ cartazRef.current.toBlob(b=>baixarBlob(b,'cartaz-ouvidoria-A4.png'),'image/png'); };
+      const baixarCartazPng=()=>{ cartazRef.current.toBlob(b=>baixarBlob(b,'cartaz-canal-comunicacao-A4.png'),'image/png'); };
       const baixarCartazPdf=async()=>{
         try{
           const jp=await carregarJsPDF();
           const doc=new jp.jsPDF({unit:'mm',format:'a4'});
           doc.addImage(cartazRef.current.toDataURL('image/png'),'PNG',0,0,210,297,undefined,'MEDIUM');
-          doc.save('cartaz-ouvidoria-A4.pdf');
+          doc.save('cartaz-canal-comunicacao-A4.pdf');
         }catch(e){ toast('Erro ao gerar o PDF: '+e.message,'error'); }
       };
       const baixarQrPng=()=>{
         const n=qrMatriz.length+8, mod=Math.floor(1200/n);
         const cv=document.createElement('canvas'); cv.width=cv.height=mod*n;
         desenharQrAvulso(cv.getContext('2d'),qrMatriz,1200);
-        cv.toBlob(b=>baixarBlob(b,'qrcode-ouvidoria.png'),'image/png');
+        cv.toBlob(b=>baixarBlob(b,'qrcode-canal-comunicacao.png'),'image/png');
       };
       const baixarQrPdf=async()=>{
         try{
           const jp=await carregarJsPDF();
-          ouvidoriaQrPdf(jp,qrMatriz,100).save('qrcode-ouvidoria.pdf');
+          ouvidoriaQrPdf(jp,qrMatriz,100).save('qrcode-canal-comunicacao.pdf');
         }catch(e){ toast('Erro ao gerar o PDF: '+e.message,'error'); }
       };
 
@@ -14452,7 +14452,7 @@
         <div>
           <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',flexWrap:'wrap',gap:10,marginBottom:14}}>
             <div>
-              <div style={{fontSize:20,fontWeight:800,color:C.pri}}>📢 Ouvidoria & Canal NR-1</div>
+              <div style={{fontSize:20,fontWeight:800,color:C.pri}}>📢 Canal de Comunicação</div>
               <div style={{fontSize:12,color:C.muted}}>Denúncias, riscos psicossociais (NR-1 / PGR) e CIPA (Lei 14.457). Formulário e acompanhamento anônimo: <b>/ouvidoria</b></div>
             </div>
             <button style={s.btnOutline} onClick={aba==='qrcode'?atualizarCartaz:carregar}>🔄 Atualizar</button>
@@ -14463,7 +14463,7 @@
             ))}
           </div>
 
-          {erro&&<div style={{...s.card,borderColor:C.danger,color:C.danger}}>Não foi possível carregar: {erro}. Se a mensagem fala em "permission denied" ou "relation does not exist", a migration da Ouvidoria ainda não foi aplicada no Supabase.</div>}
+          {erro&&<div style={{...s.card,borderColor:C.danger,color:C.danger}}>Não foi possível carregar: {erro}. Se a mensagem fala em "permission denied" ou "relation does not exist", a migration do Canal de Comunicação ainda não foi aplicada no Supabase.</div>}
 
           {aba==='caixa'&&(
             <div>
@@ -14597,7 +14597,7 @@
           {aba==='qrcode'&&(
             <div style={{display:'flex',gap:20,flexWrap:'wrap',alignItems:'flex-start'}}>
               <div style={{...s.card,flex:'1 1 320px',maxWidth:520}}>
-                <div style={{fontWeight:700,color:C.pri,marginBottom:4}}>QR Code do canal de Ouvidoria</div>
+                <div style={{fontWeight:700,color:C.pri,marginBottom:4}}>QR Code do Canal de Comunicação</div>
                 <div style={{fontSize:12,color:C.muted,marginBottom:12}}>Quem escaneia abre o formulário anônimo. O mesmo QR Code fica sempre disponível aqui — baixe quando precisar usar em outra arte.</div>
                 <label style={s.label}>Endereço do formulário</label>
                 <input style={s.input} value={qrUrl} onChange={e=>setQrUrl(e.target.value)} placeholder="https://ouvidoria.cantinaemcasa.com/"/>
@@ -16603,7 +16603,7 @@
         {k:'relatorios',l:'📈 Relatórios'},
         {k:'ponto',l:'📋 Banco de Ponto'},
         {k:'comissoes',l:'💰 Comissões'},
-        {k:'ouvidoria',l:'📢 Ouvidoria'},
+        {k:'ouvidoria',l:'📢 Canal de Comunicação'},
         {k:'chamados',l:'🛟 Chamados'},
         {k:'termos',l:'📝 Termos'},
         {k:'acessos',l:'🔐 Acessos'},
