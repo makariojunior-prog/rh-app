@@ -9,7 +9,7 @@ const INICIO = '// ===== PONTOVIVO:INICIO =====';
 const FIM = '// ===== PONTOVIVO:FIM =====';
 
 const NOMES = [
-  'PV_TOLERANCIA', 'pvNorm', 'pvCpf', 'pvMin', 'pvEscalaPorColab', 'pvFolga', 'pvStatus', 'pvMontarPainel', 'pvLeituraConfiavel',
+  'PV_TOLERANCIA', 'pvNorm', 'pvCpf', 'pvMin', 'pvEscalaPorColab', 'pvJornadaEm', 'pvFolga', 'pvStatus', 'pvMontarPainel', 'pvLeituraConfiavel',
 ];
 
 export function extrairBlocoPontoVivo(html) {

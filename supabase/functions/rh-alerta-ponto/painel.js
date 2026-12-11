@@ -32,6 +32,16 @@
       return mapa;
     }
 
+    // Jornada que valia em `iso`: a linha mais recente do histórico (c.horarios) com início até essa data;
+    // sem histórico, a jornada atual do cadastro. Protege folha/ponto de datas antes de uma mudança.
+    function pvJornadaEm(c, iso){
+      var h=(c&&c.horarios)||[], melhor=null;
+      for(var i=0;i<h.length;i++){
+        if(h[i].vigencia_inicio<=iso && (!melhor||h[i].vigencia_inicio>melhor.vigencia_inicio)) melhor=h[i];
+      }
+      return (melhor&&melhor.jornada) || (c&&c.jornada) || 'SEG-SAB';
+    }
+
     function pvFolga(iso, jornada, feriadosSet){
       var dw=pvDow(iso);
       return dw===0 || (jornada==='SEG-SEX' && dw===6) || !!(feriadosSet && feriadosSet.has(iso));
@@ -76,7 +86,7 @@
     }
 
     // Monta o painel do dia.
-    //   colabs: [{nome,cpf,jornada}]; batidas: [{cpf,pis,hora}] do dia; escalas: pvEscalaPorColab();
+    //   colabs: [{nome,cpf,jornada,horarios?}]; batidas: [{cpf,pis,hora}] do dia; escalas: pvEscalaPorColab();
     //   ausencias: { NOME_NORMALIZADO: { iso: status } }; feriadosSet: Set de 'AAAA-MM-DD'.
     // Retorna { linhas:[{nome,cpf,batidas,previsto,...pvStatus}], naoIdentificadas:[{id,horas}], resumo }.
     function pvMontarPainel(o){
@@ -94,7 +104,7 @@
         if(cpf&&porCpf[cpf]) usados[cpf]=true;
         var previsto=(o.escalas&&o.escalas[k]&&o.escalas[k][dw])||null;
         var aus=(o.ausencias&&o.ausencias[k]&&o.ausencias[k][o.iso])||null;
-        var st=pvStatus({batidas:bat, previsto:previsto, ausencia:aus, folga:pvFolga(o.iso,c.jornada,o.feriadosSet),
+        var st=pvStatus({batidas:bat, previsto:previsto, ausencia:aus, folga:pvFolga(o.iso,pvJornadaEm(c,o.iso),o.feriadosSet),
           agoraMin:o.agoraMin, ehHoje:o.ehHoje, tolerancia:o.tolerancia});
         return Object.assign({nome:c.nome, cpf:cpf, semCpf:!cpf, batidas:bat, previsto:previsto}, st);
       });
@@ -141,4 +151,4 @@
         };
       }
 
-export { pvNorm, pvCpf, pvEscalaPorColab, pvMontarPainel, pvLeituraConfiavel, calcularFeriadosBR };
+export { pvNorm, pvCpf, pvEscalaPorColab, pvJornadaEm, pvMontarPainel, pvLeituraConfiavel, calcularFeriadosBR };

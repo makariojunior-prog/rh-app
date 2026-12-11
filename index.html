@@ -347,6 +347,16 @@
       return mapa;
     }
 
+    // Jornada que valia em `iso`: a linha mais recente do histórico (c.horarios) com início até essa data;
+    // sem histórico, a jornada atual do cadastro. Protege folha/ponto de datas antes de uma mudança.
+    function pvJornadaEm(c, iso){
+      var h=(c&&c.horarios)||[], melhor=null;
+      for(var i=0;i<h.length;i++){
+        if(h[i].vigencia_inicio<=iso && (!melhor||h[i].vigencia_inicio>melhor.vigencia_inicio)) melhor=h[i];
+      }
+      return (melhor&&melhor.jornada) || (c&&c.jornada) || 'SEG-SAB';
+    }
+
     function pvFolga(iso, jornada, feriadosSet){
       var dw=pvDow(iso);
       return dw===0 || (jornada==='SEG-SEX' && dw===6) || !!(feriadosSet && feriadosSet.has(iso));
@@ -391,7 +401,7 @@
     }
 
     // Monta o painel do dia.
-    //   colabs: [{nome,cpf,jornada}]; batidas: [{cpf,pis,hora}] do dia; escalas: pvEscalaPorColab();
+    //   colabs: [{nome,cpf,jornada,horarios?}]; batidas: [{cpf,pis,hora}] do dia; escalas: pvEscalaPorColab();
     //   ausencias: { NOME_NORMALIZADO: { iso: status } }; feriadosSet: Set de 'AAAA-MM-DD'.
     // Retorna { linhas:[{nome,cpf,batidas,previsto,...pvStatus}], naoIdentificadas:[{id,horas}], resumo }.
     function pvMontarPainel(o){
@@ -409,7 +419,7 @@
         if(cpf&&porCpf[cpf]) usados[cpf]=true;
         var previsto=(o.escalas&&o.escalas[k]&&o.escalas[k][dw])||null;
         var aus=(o.ausencias&&o.ausencias[k]&&o.ausencias[k][o.iso])||null;
-        var st=pvStatus({batidas:bat, previsto:previsto, ausencia:aus, folga:pvFolga(o.iso,c.jornada,o.feriadosSet),
+        var st=pvStatus({batidas:bat, previsto:previsto, ausencia:aus, folga:pvFolga(o.iso,pvJornadaEm(c,o.iso),o.feriadosSet),
           agoraMin:o.agoraMin, ehHoje:o.ehHoje, tolerancia:o.tolerancia});
         return Object.assign({nome:c.nome, cpf:cpf, semCpf:!cpf, batidas:bat, previsto:previsto}, st);
       });
@@ -430,6 +440,259 @@
       });
     }
     // ===== PONTOVIVO:FIM =====
+    // ===== HORARIOS:INICIO =====
+    // Horários de trabalho com data de início, termo de mudança e comunicado à Contabilidade.
+    // Bloco puro (sem React, Supabase ou DOM): testado por scripts/horarios.test.mjs.
+    // A jornada em vigor numa data vem de pvJornadaEm (bloco PONTOVIVO), que lê c.horarios.
+    var HOR_VIGENCIA_CARGA = '2026-12-16';
+    var HOR_DIAS = { 'SEG-SEX': 'segunda a sexta-feira', 'SEG-SAB': 'segunda a sábado' };
+    var HOR_ABERTURA = 'COMUNICADO DE ALTERAÇÃO DE HORÁRIO';
+    var HOR_LIMITE_MENSAGEM = 3500;
+
+    // Texto padrão do Termo de Mudança de Horário (usado quando o modelo do cadastro está vazio).
+    // Campos {{...}} são preenchidos por horCamposTermo + preencherTermo. Edite aqui ou em Termos > Modelo.
+    var HOR_TERMO_PADRAO = [
+      '{{empresa}}, CNPJ {{empresa_cnpj}}, e {{nome}}, CPF {{cpf}}, função {{funcao}}, com admissão em {{admissao}}, registram a mudança do horário de trabalho.',
+      '',
+      'Horário anterior: {{horario_anterior}}',
+      'Novo horário: {{horario_novo}}',
+      'Intervalo para refeição e descanso: {{intervalo}}',
+      'Dias de trabalho: {{dias_trabalho}}',
+      'Vale a partir de: {{data_inicio}}',
+      '',
+      'O salário não será reduzido por causa desta mudança. As demais condições do contrato continuam as mesmas.',
+      '',
+      'Declaro que li, entendi e concordo com o novo horário.',
+      '',
+      'Goiânia-GO, {{data_hoje}}.'
+    ].join('\n');
+
+    // '7:30', '07:30:00', '07h30', '7h' -> '07:30' (vazio se não for hora válida)
+    function horHHMM(s){
+      var m = /^\s*(\d{1,2})\s*(?:[:hH]\s*(\d{2}))?(?::\d{2})?\s*$/.exec(String(s == null ? '' : s));
+      if(!m) return '';
+      var h = Number(m[1]), mi = m[2] == null ? 0 : Number(m[2]);
+      if(h > 23 || mi > 59) return '';
+      return (h < 10 ? '0' : '') + h + ':' + (mi < 10 ? '0' : '') + mi;
+    }
+    // '07:30' -> '07h30'
+    function horFmt(s){ var t = horHHMM(s); return t ? t.replace(':', 'h') : ''; }
+    function horMin(s){ var t = horHHMM(s); return t ? Number(t.slice(0, 2)) * 60 + Number(t.slice(3)) : null; }
+    function horDeMin(n){ n = ((n % 1440) + 1440) % 1440; var h = Math.floor(n / 60), m = n % 60; return (h < 10 ? '0' : '') + h + ':' + (m < 10 ? '0' : '') + m; }
+    function horDataBR(iso){ var m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso || '')); return m ? m[3] + '/' + m[2] + '/' + m[1] : ''; }
+    function horSemAcento(s){ return String(s == null ? '' : s).normalize('NFD').replace(/[̀-ͯ]/g, ''); }
+
+    // 'HH:MM às HH:MM' (também 'AS', 'a', 'até', '-') -> { ini:'HH:MM', fim:'HH:MM' } ou null
+    function horParseFaixa(txt){
+      var t = horSemAcento(txt).toLowerCase();
+      var m = /(\d{1,2})\s*[:h]\s*(\d{2})?\s*(?:as|a|ate|-)\s*(\d{1,2})\s*[:h]\s*(\d{2})?/.exec(t);
+      if(!m) return null;
+      var ini = horHHMM(m[1] + ':' + (m[2] || '00')), fim = horHHMM(m[3] + ':' + (m[4] || '00'));
+      return ini && fim ? { ini: ini, fim: fim } : null;
+    }
+    // Intervalo: faixa válida vira 'HH:MM às HH:MM'. Faixa com começo = fim (erro de digitação, a planilha
+    // diz "1HS") ganha 1 hora. Texto livre ('15 minutos') fica como está.
+    // Retorna { texto, corrigido, livre }.
+    function horIntervalo(txt){
+      var bruto = String(txt == null ? '' : txt).replace(/\s+/g, ' ').trim();
+      if(!bruto) return { texto: '', corrigido: false, livre: false };
+      var f = horParseFaixa(bruto);
+      if(!f) return { texto: bruto, corrigido: false, livre: true };
+      var corrigido = false;
+      if(f.ini === f.fim){ f = { ini: f.ini, fim: horDeMin(horMin(f.ini) + 60) }; corrigido = true; }
+      return { texto: f.ini + ' às ' + f.fim, corrigido: corrigido, livre: false };
+    }
+    // '12:00 às 13:00' -> 'das 12h00 às 13h00'; '15 minutos' -> 'de 15 minutos'
+    function horIntervaloFrase(txt){
+      var f = horParseFaixa(txt);
+      if(f) return 'das ' + horFmt(f.ini) + ' às ' + horFmt(f.fim);
+      return txt ? 'de ' + String(txt).trim() : '';
+    }
+    function horHorarioFrase(entrada, saida){
+      return (horHHMM(entrada) && horHHMM(saida)) ? 'das ' + horFmt(entrada) + ' às ' + horFmt(saida) : '';
+    }
+
+    // Colunas pelo cabeçalho; sem cabeçalho, a ordem da planilha de origem:
+    // DEPART. | HORÁRIO SEG A SEXTA (antigo) | NOVO HORÁRIO | ALMOÇO | Colaborador | ADMISSÃO
+    function horParseTabela(texto){
+      var bruto = String(texto == null ? '' : texto).replace(/\r/g, '');
+      var linhasBrutas = bruto.split('\n').filter(function(l){ return l.trim() !== ''; });
+      if(!linhasBrutas.length) return { linhas: [], erros: ['Nada colado.'] };
+      var sep = bruto.indexOf('\t') >= 0 ? '\t' : (bruto.indexOf(';') >= 0 ? ';' : ',');
+      function dividir(l){
+        var out = [], cur = '', asp = false;
+        for(var i = 0; i < l.length; i++){
+          var ch = l[i];
+          if(ch === '"'){ if(asp && l[i + 1] === '"'){ cur += '"'; i++; } else asp = !asp; }
+          else if(ch === sep && !asp){ out.push(cur); cur = ''; }
+          else cur += ch;
+        }
+        out.push(cur);
+        return out.map(function(c){ return c.trim(); });
+      }
+      var linhas = linhasBrutas.map(dividir);
+      var idx = { depart: 0, antigo: 1, novo: 2, almoco: 3, nome: 4, admissao: 5 };
+      var cab = linhas[0].map(function(c){ return horSemAcento(c).toUpperCase(); });
+      var temCab = cab.some(function(c){ return c.indexOf('COLABORADOR') >= 0 || c.indexOf('NOVO') >= 0; });
+      if(temCab){
+        cab.forEach(function(c, i){
+          if(c.indexOf('COLABORADOR') >= 0 || c === 'NOME') idx.nome = i;
+          else if(c.indexOf('NOVO') >= 0) idx.novo = i;
+          else if(c.indexOf('ALMOCO') >= 0 || c.indexOf('INTERVALO') >= 0) idx.almoco = i;
+          else if(c.indexOf('ADMISS') >= 0) idx.admissao = i;
+          else if(c.indexOf('DEPART') >= 0 || c.indexOf('SETOR') >= 0) idx.depart = i;
+          else if(c.indexOf('HORARIO') >= 0 || c.indexOf('SEG') >= 0 || c.indexOf('ATUAL') >= 0) idx.antigo = i;
+        });
+        linhas.shift();
+      }
+      var erros = [], saida = [];
+      linhas.forEach(function(c, n){
+        var nome = (c[idx.nome] || '').trim();
+        if(!nome) return;
+        var avisos = [];
+        var novo = horParseFaixa(c[idx.novo] || '');
+        if(!novo) avisos.push('Novo horário ilegível: "' + (c[idx.novo] || '') + '"');
+        var ant = horParseFaixa(c[idx.antigo] || '');
+        var iv = horIntervalo(c[idx.almoco] || '');
+        if(iv.corrigido) avisos.push('Intervalo "' + c[idx.almoco] + '" corrigido para ' + iv.texto + ' (1 hora)');
+        if(!iv.texto) avisos.push('Sem intervalo de almoço');
+        saida.push({
+          linha: n + 1 + (temCab ? 1 : 0), departamento: c[idx.depart] || '', nome: nome,
+          antesEntrada: ant ? ant.ini : '', antesSaida: ant ? ant.fim : '',
+          entrada: novo ? novo.ini : '', saida: novo ? novo.fim : '',
+          intervalo: iv.texto, avisos: avisos, valido: !!novo
+        });
+      });
+      if(!saida.length) erros.push('Nenhum colaborador encontrado na tabela colada.');
+      return { linhas: saida, erros: erros };
+    }
+
+    // Associa cada linha da tabela a um colaborador pelo nome sem acento/caixa.
+    // colabs: [{nome,...}]. Retorna { achado, motivo } ('nao_encontrado' | 'duplicado').
+    function horCasar(nome, colabs){
+      var k = horSemAcento(nome).toUpperCase().replace(/\s+/g, ' ').trim();
+      var achados = (colabs || []).filter(function(c){ return horSemAcento(c.nome).toUpperCase().replace(/\s+/g, ' ').trim() === k; });
+      if(achados.length === 1) return { achado: achados[0], motivo: null };
+      return { achado: null, motivo: achados.length ? 'duplicado' : 'nao_encontrado' };
+    }
+
+    // O que mudou entre o horário de antes e o de depois. Campo novo sem valor anterior conta como mudança.
+    // antes/depois: { entrada, saida, intervalo, jornada }.
+    function horDiff(antes, depois){
+      antes = antes || {}; depois = depois || {};
+      var d = {
+        horario: !!(depois.entrada && depois.saida && (horHHMM(depois.entrada) !== horHHMM(antes.entrada) || horHHMM(depois.saida) !== horHHMM(antes.saida))),
+        intervalo: !!(depois.intervalo && String(depois.intervalo).trim() !== String(antes.intervalo || '').trim()),
+        jornada: !!(depois.jornada && antes.jornada && depois.jornada !== antes.jornada)
+      };
+      d.algum = d.horario || d.intervalo || d.jornada;
+      return d;
+    }
+
+    // Texto do comunicado de UMA pessoa.
+    // it: { nome, vigencia:'AAAA-MM-DD', antes, depois }
+    function horComunicado(it){
+      var d = horDiff(it.antes, it.depois), dep = it.depois || {};
+      var quando = it.vigencia ? ', a partir de ' + horDataBR(it.vigencia) : '';
+      var pedacos = [];
+      if(d.horario) pedacos.push({ rotulo: 'horário de trabalho', frase: horHorarioFrase(dep.entrada, dep.saida), curto: 'seu horário de trabalho' });
+      if(d.intervalo) pedacos.push({ rotulo: 'intervalo para almoço', frase: horIntervaloFrase(dep.intervalo), curto: 'seu horário de intervalo para almoço' });
+      if(d.jornada) pedacos.push({ rotulo: 'dias de trabalho', frase: 'de ' + (HOR_DIAS[dep.jornada] || dep.jornada), curto: 'seus dias de trabalho' });
+      if(!pedacos.length) return '';
+      var base = HOR_ABERTURA + ': O colaborador ' + it.nome;
+      if(pedacos.length === 1){
+        var p = pedacos[0];
+        return base + ' teve ' + p.curto + (p.curto.indexOf('seus') === 0 ? ' alterados' : ' alterado') + ', passando a ser ' + p.frase + quando + '.';
+      }
+      return base + ' teve o horário alterado' + quando + ': ' + pedacos.map(function(p){ return p.rotulo + ' ' + p.frase; }).join('; ') + '.';
+    }
+
+    // Mensagem-resumo (uma só) com todos os que mudaram, para a carga inicial.
+    // itens: [{ nome, antes, depois }]. Retorna [{ texto, itens }]: mais de uma parte só se passar do limite do WhatsApp.
+    function horResumoPartes(itens, vigencia){
+      var lista = (itens || []).filter(function(it){ return horDiff(it.antes, it.depois).algum; });
+      if(!lista.length) return [];
+      lista.sort(function(a, b){ return horSemAcento(a.nome).localeCompare(horSemAcento(b.nome), 'pt-BR'); });
+      var cab = HOR_ABERTURA + ': a partir de ' + horDataBR(vigencia) + ' os horários abaixo passam a valer (' + lista.length + (lista.length === 1 ? ' colaborador' : ' colaboradores') + ').';
+      var entradas = lista.map(function(it){
+        var dep = it.depois || {}, ant = it.antes || {}, p = [];
+        var h = horHorarioFrase(dep.entrada, dep.saida);
+        if(h){
+          var antes = horHorarioFrase(ant.entrada, ant.saida);
+          p.push('horário ' + h + (antes ? ' (antes ' + antes + ')' : ''));
+        }
+        if(dep.intervalo) p.push('intervalo ' + horIntervaloFrase(dep.intervalo));
+        if(dep.jornada) p.push(HOR_DIAS[dep.jornada] || dep.jornada);
+        return { linha: '• ' + it.nome + ': ' + p.join(', '), item: it };
+      });
+      var partes = [], atual = [];
+      function tamanho(es){ return es.map(function(e){ return e.linha; }).join('\n').length; }
+      entradas.forEach(function(e){
+        if(atual.length && tamanho(atual.concat([e])) + cab.length + 12 > HOR_LIMITE_MENSAGEM){ partes.push(atual); atual = []; }
+        atual.push(e);
+      });
+      if(atual.length) partes.push(atual);
+      return partes.map(function(es, i){
+        var titulo = partes.length > 1 ? cab.replace(/\.$/, '') + ' (parte ' + (i + 1) + '/' + partes.length + ').' : cab;
+        return { texto: titulo + '\n' + es.map(function(e){ return e.linha; }).join('\n'), itens: es.map(function(e){ return e.item; }) };
+      });
+    }
+    function horResumo(itens, vigencia){
+      return horResumoPartes(itens, vigencia).map(function(p){ return p.texto; });
+    }
+
+    // Hash curto e estável (referência do comunicado: a mesma mudança não sai duas vezes por engano).
+    function horHash(txt){ var h = 5381; for(var i = 0; i < txt.length; i++) h = ((h * 33) ^ txt.charCodeAt(i)) >>> 0; return h.toString(36); }
+
+    // Mudanças ainda não comunicadas, a partir das linhas de colaborador_horarios.
+    // A primeira linha de cada pessoa é a base (o que já valia): não gera comunicado.
+    // linhas: [{id,colaborador_id,vigencia_inicio,jornada,entrada,saida,intervalo,aviso_enviado_em}]; nomes: { colaborador_id: nome }.
+    function horItens(linhas, nomes){
+      var porColab = {}, itens = [];
+      (linhas || []).forEach(function(l){ (porColab[l.colaborador_id] = porColab[l.colaborador_id] || []).push(l); });
+      function val(l){ return { entrada: l.entrada || '', saida: l.saida || '', intervalo: l.intervalo || '', jornada: l.jornada }; }
+      Object.keys(porColab).forEach(function(id){
+        var ls = porColab[id].slice().sort(function(a, b){ return a.vigencia_inicio < b.vigencia_inicio ? -1 : (a.vigencia_inicio > b.vigencia_inicio ? 1 : 0); });
+        ls.forEach(function(l, i){
+          if(i === 0 || l.aviso_enviado_em || !nomes[id]) return;
+          var it = { id: l.id, colaboradorId: id, nome: nomes[id], vigencia: l.vigencia_inicio, antes: val(ls[i - 1]), depois: val(l) };
+          if(horDiff(it.antes, it.depois).algum) itens.push(it);
+        });
+      });
+      return itens;
+    }
+
+    // Mensagens prontas para enviar: por data de início, uma só mensagem (individual se for 1 pessoa, resumo se forem várias).
+    // Retorna [{ texto, ids, ref, vigencia, nomes }].
+    function horMensagens(itens){
+      var porVig = {}, saida = [];
+      (itens || []).forEach(function(it){ (porVig[it.vigencia] = porVig[it.vigencia] || []).push(it); });
+      Object.keys(porVig).sort().forEach(function(vig){
+        var grupo = porVig[vig];
+        var partes = grupo.length === 1
+          ? [{ texto: horComunicado({ nome: grupo[0].nome, vigencia: vig, antes: grupo[0].antes, depois: grupo[0].depois }), itens: grupo }]
+          : horResumoPartes(grupo, vig);
+        partes.forEach(function(p){
+          var ids = p.itens.map(function(it){ return it.id; }).sort();
+          saida.push({ texto: p.texto, ids: ids, ref: 'horarios:' + vig + ':' + horHash(ids.join(',')) + ':' + ids.length, vigencia: vig, nomes: p.itens.map(function(it){ return it.nome; }) });
+        });
+      });
+      return saida;
+    }
+
+    // Campos novos do termo (preencherTermo preenche o resto). ant/dep: { entrada, saida, intervalo, jornada }.
+    function horCamposTermo(ant, dep, vigencia){
+      ant = ant || {}; dep = dep || {};
+      var antes = horHorarioFrase(ant.entrada, ant.saida);
+      return {
+        horario_anterior: antes ? antes + (ant.intervalo ? ', intervalo ' + horIntervaloFrase(ant.intervalo) : '') : '',
+        horario_novo: horHorarioFrase(dep.entrada, dep.saida),
+        intervalo: horIntervaloFrase(dep.intervalo),
+        dias_trabalho: HOR_DIAS[dep.jornada] || '',
+        data_inicio: horDataBR(vigencia)
+      };
+    }
+    // ===== HORARIOS:FIM =====
   </script>
   <style>
     :root {
@@ -586,7 +849,7 @@
       lumar:{razao:'LUMAR ALIMENTOS LTDA', cnpj:'08.530.410/0001-56', endereco:ENDERECO_EMPRESA},
     };
     const LINHA_BRANCO = '________________';
-    function preencherTermo(texto, c, empresaId, atribuicoesFuncao){
+    function preencherTermo(texto, c, empresaId, atribuicoesFuncao, extras){
       const fd = v => v ? fmtDate(String(v).slice(0,10)) : '';
       const v = {
         nome:c.nome, cpf:c.cpf, rg:c.rg, endereco:c.endereco, funcao:c.funcao, setor:c.setor,
@@ -595,6 +858,7 @@
         banco:c.bancoNome, agencia:c.bancoAgencia, conta:c.bancoConta,
         atribuicoes:String(atribuicoesFuncao||'').split('\n').map(l=>l.replace(/^\s*[•\-*]\s*/,'').trim()).filter(Boolean).map(l=>'• '+l).join('\n'),
         empresa:DADOS_EMPRESA[empresaId]?.razao||'', empresa_cnpj:DADOS_EMPRESA[empresaId]?.cnpj||'', empresa_endereco:DADOS_EMPRESA[empresaId]?.endereco||'', data_hoje:new Date().toLocaleDateString('pt-BR'),
+        ...(extras||{}),
       };
       // Campo desconhecido/vazio (ex.: dados do aparelho) vira linha em branco para preencher à mão.
       return String(texto||'').replace(/\{\{\s*(\w+)\s*\}\}/g,(m,k)=> (v[k]!=null && String(v[k]).trim()) ? String(v[k]) : LINHA_BRANCO);
@@ -602,7 +866,7 @@
     function imprimirTermoHTML(titulo, texto){
       const esc = s => String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
       const w = window.open('', '_blank');
-      if(!w){ toast('Permita pop-ups para gerar o documento.','error'); return; }
+      if(!w){ toast('Permita pop-ups para gerar o documento.','error'); return false; }
       w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${esc(titulo)}</title>
         <style>body{font-family:Arial,sans-serif;max-width:760px;margin:32px auto;line-height:1.6;font-size:14px;color:#111}
         h1{font-size:18px;text-align:center;text-transform:uppercase}pre{white-space:pre-wrap;font-family:inherit}
@@ -612,6 +876,25 @@
         <h1>${esc(titulo)}</h1><pre>${esc(texto)}</pre>
         <div class="ass"><div>Colaborador</div><div>Empresa</div></div></body></html>`);
       w.document.close();
+      return true;
+    }
+
+    // Vários termos em um só documento para imprimir (um por página). itens: [{nome, texto}]
+    function imprimirTermosLote(titulo, itens){
+      const esc = s => String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+      const w = window.open('', '_blank');
+      if(!w){ toast('Permita pop-ups para gerar o documento.','error'); return false; }
+      const paginas = (itens||[]).map(it=>`<section><h1>${esc(titulo)}</h1><pre>${esc(it.texto)}</pre>
+        <div class="ass"><div>${esc(it.nome||'Colaborador')}</div><div>Empresa</div></div></section>`).join('');
+      w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${esc(titulo)}</title>
+        <style>body{font-family:Arial,sans-serif;max-width:760px;margin:32px auto;line-height:1.6;font-size:14px;color:#111}
+        h1{font-size:18px;text-align:center;text-transform:uppercase}pre{white-space:pre-wrap;font-family:inherit}
+        section{page-break-after:always;margin-bottom:40px}section:last-child{page-break-after:auto}
+        .ass{margin-top:60px;display:flex;gap:40px}.ass div{flex:1;border-top:1px solid #000;text-align:center;padding-top:4px;font-size:12px}
+        @media print{.no-print{display:none}}</style></head><body>
+        <button class="no-print" onclick="window.print()">🖨️ Imprimir ${(itens||[]).length} termos</button>${paginas}</body></html>`);
+      w.document.close();
+      return true;
     }
 
     function parseDDMMYYYY(str){
@@ -2629,6 +2912,186 @@
         );
       }
 
+      // ── Horários: comunicado à Contabilidade (revisão + envio manual) ──
+      // Nada sai sozinho: o envio só acontece no clique de "Enviar à Contabilidade".
+      function HorariosComunicadoModal({ mensagens, onClose, onEnviado }) {
+        const [msgs, setMsgs] = useState(()=>mensagens.map(m=>({...m, enviadoEm:null, erro:''})));
+        const [ocupado, setOcupado] = useState(false);
+        const enviar = async (i) => {
+          const m = msgs[i];
+          const jaEnviado = !!m.enviadoEm;
+          const pergunta = jaEnviado
+            ? `Este comunicado já foi enviado às ${m.enviadoEm}. Enviar de novo para a Contabilidade?`
+            : `Enviar este comunicado ao WhatsApp da Contabilidade agora?\n\n${m.texto}`;
+          if(!await confirmar(pergunta, jaEnviado?'Reenviar à Contabilidade':'Enviar à Contabilidade')) return;
+          setOcupado(true);
+          setMsgs(p=>p.map((x,k)=>k===i?{...x,erro:''}:x));
+          const { error } = await _supa.functions.invoke('rh-alerta-ponto', { body: { acao:'comunicado_horario', texto:m.texto, ref:m.ref, ids:m.ids, forcar:jaEnviado } });
+          let detalhe = error && error.message, jaFoi = false;
+          if(error){ try { const j = await error.context.json(); detalhe = j.erro || detalhe; jaFoi = !!j.jaEnviado; } catch(e){} }
+          setOcupado(false);
+          if(error && !jaFoi){ setMsgs(p=>p.map((x,k)=>k===i?{...x,erro:detalhe}:x)); return; }
+          const quando = new Date().toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
+          setMsgs(p=>p.map((x,k)=>k===i?{...x,enviadoEm:jaFoi?'(já enviado antes)':quando,erro:''}:x));
+          if(!jaFoi) toast('Comunicado enviado à Contabilidade.');
+          onEnviado && onEnviado();
+        };
+        return (
+          <div onClick={onClose} style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.5)",zIndex:300,display:"flex",alignItems:"flex-start",justifyContent:"center",padding:"24px 16px",overflowY:"auto"}}>
+            <div onClick={e=>e.stopPropagation()} style={{...s.card,width:"100%",maxWidth:720,margin:0}}>
+              <div style={s.cardTitle}>📤 Comunicado de alteração de horário à Contabilidade</div>
+              <div style={{fontSize:12,color:C.muted,marginBottom:12}}>Confira o texto abaixo. Nada é enviado até você clicar em "Enviar à Contabilidade". O envio fica registrado.</div>
+              {msgs.length===0 && <div style={{fontSize:13,color:C.muted}}>Nenhuma mudança de horário pendente.</div>}
+              {msgs.map((m,i)=>(
+                <div key={m.ref} style={{border:"1px solid "+C.border,borderRadius:8,padding:12,marginBottom:12}}>
+                  <div style={{fontSize:12,fontWeight:700,color:C.pri,marginBottom:6}}>
+                    Mensagem {i+1} de {msgs.length} · vale a partir de {horDataBR(m.vigencia)} · {m.nomes.length} {m.nomes.length===1?'colaborador':'colaboradores'}
+                  </div>
+                  <pre style={{whiteSpace:"pre-wrap",fontFamily:"inherit",fontSize:13,margin:"0 0 10px",padding:10,background:"var(--c-subtle)",borderRadius:6}}>{m.texto}</pre>
+                  <div style={{display:"flex",gap:10,alignItems:"center",flexWrap:"wrap"}}>
+                    <button style={s.btn} disabled={ocupado} onClick={()=>enviar(i)}>{m.enviadoEm?'🔁 Reenviar':'📤 Enviar à Contabilidade'}</button>
+                    {m.enviadoEm && <span style={{fontSize:12,color:"#166534",fontWeight:700}}>✓ Enviado {m.enviadoEm}</span>}
+                    {m.erro && <span style={{fontSize:12,color:"#991B1B",fontWeight:700}}>{m.erro}</span>}
+                  </div>
+                </div>
+              ))}
+              <div style={{display:"flex",justifyContent:"flex-end"}}><button style={s.btnOutline} onClick={onClose}>Fechar</button></div>
+            </div>
+          </div>
+        );
+      }
+
+      // ── Horários: carga em lote (colar a tabela do Excel) ──
+      // Mostra tudo antes de gravar. Grava só no clique de "Gravar horários" e NÃO envia mensagem nenhuma.
+      function HorariosCargaModal({ colabs, horarios, modeloTermo, empresaId, onClose, onGravado }) {
+        const [texto, setTexto] = useState('');
+        const [vigencia, setVigencia] = useState(HOR_VIGENCIA_CARGA);
+        const [analise, setAnalise] = useState(null); // { linhas:[...], erros:[] }
+        const [gravando, setGravando] = useState(false);
+        const [termosOk, setTermosOk] = useState(false); // trava: só grava depois de gerar os termos
+        const [msg, setMsg] = useState('');
+        const hoje = toISO(new Date());
+
+        const lerArquivo = (file) => {
+          if(!file) return;
+          const r = new FileReader();
+          r.onload = () => {
+            let t = new TextDecoder('utf-8').decode(new Uint8Array(r.result));
+            if(t.includes('�')) t = new TextDecoder('windows-1252').decode(new Uint8Array(r.result));
+            setTexto(t); setAnalise(null); setTermosOk(false);
+          };
+          r.readAsArrayBuffer(file);
+        };
+        const ativos = colabs.filter(c=>c.ativo!==false);
+        const analisar = () => {
+          const r = horParseTabela(texto);
+          const vistos = {};
+          const linhas = r.linhas.map(l=>{
+            const m = horCasar(l.nome, ativos);
+            const c = m.achado;
+            const regs = c ? horarios.filter(h=>h.colaborador_id===c.id).sort((a,b)=>a.vigencia_inicio<b.vigencia_inicio?-1:1) : [];
+            const ult = regs[regs.length-1]||null;
+            let problema = !l.valido ? 'Horário novo não entendido' : (m.motivo==='nao_encontrado' ? 'Não encontrado no cadastro' : (m.motivo==='duplicado' ? 'Nome repetido no cadastro' : ''));
+            if(!problema && vistos[c.id]) problema = 'Aparece mais de uma vez na tabela';
+            if(!problema && ult && ult.vigencia_inicio > vigencia) problema = 'Já tem horário com início depois de ' + horDataBR(vigencia);
+            if(c) vistos[c.id] = true;
+            return { ...l, colab:c, regs, ult, problema };
+          });
+          setAnalise({ linhas, erros:r.erros }); setMsg(''); setTermosOk(false);
+        };
+        const ok = analise ? analise.linhas.filter(l=>!l.problema) : [];
+        const valor = l => ({ entrada:l.entrada, saida:l.saida, intervalo:l.intervalo, jornada:'SEG-SEX' });
+        const antesDe = l => {
+          const u = l.ult;
+          return { entrada:(u&&u.entrada)||l.antesEntrada||'', saida:(u&&u.saida)||l.antesSaida||'', intervalo:(u&&u.intervalo)||'', jornada:(u&&u.jornada)||l.colab.jornada||'SEG-SAB' };
+        };
+        const quemMuda = ok.filter(l=>horDiff(antesDe(l), valor(l)).algum);
+
+        const gravar = async () => {
+          if(!ok.length) return;
+          if(!await confirmar(`Gravar o horário de ${ok.length} colaboradores, valendo a partir de ${horDataBR(vigencia)}?\n\nA folha e o ponto de datas anteriores continuam como estavam. Nenhuma mensagem é enviada agora.`, 'Gravar horários')) return;
+          setGravando(true); setMsg('');
+          try {
+            const { data:{ session } } = await _supa.auth.getSession();
+            const quem = session?.user?.email || 'carga';
+            const novos = [], ajustesBase = [];
+            ok.forEach(l=>{
+              if(!l.regs.length){
+                novos.push({ colaborador_id:l.colab.id, vigencia_inicio:'2000-01-01', jornada:l.colab.jornada||'SEG-SAB', entrada:l.antesEntrada||null, saida:l.antesSaida||null, intervalo:null, criado_por:quem });
+              } else if(!l.regs[0].entrada && !l.regs[0].saida && l.antesEntrada && l.antesSaida){
+                ajustesBase.push({ id:l.regs[0].id, entrada:l.antesEntrada, saida:l.antesSaida });
+              }
+              novos.push({ colaborador_id:l.colab.id, vigencia_inicio:vigencia, jornada:'SEG-SEX', entrada:l.entrada, saida:l.saida, intervalo:l.intervalo||null, criado_por:quem });
+            });
+            const r1 = await _supa.from('colaborador_horarios').upsert(novos,{ onConflict:'colaborador_id,vigencia_inicio', ignoreDuplicates:false });
+            if(r1.error) throw r1.error;
+            for(const a of ajustesBase){
+              const r2 = await _supa.from('colaborador_horarios').update({ entrada:a.entrada, saida:a.saida }).eq('id',a.id);
+              if(r2.error) throw r2.error;
+            }
+            // Quem já está na nova jornada hoje (data de início passada) tem o cadastro atualizado também.
+            if(vigencia <= hoje){
+              const r3 = await _supa.from('colaboradores').update({ jornada:'SEG-SEX', atualizado_em:new Date().toISOString() }).in('id', ok.map(l=>l.colab.id));
+              if(r3.error) throw r3.error;
+            }
+            toast(`${ok.length} horários gravados.`);
+            onGravado && onGravado();
+          } catch(e){
+            setMsg('❌ Nada foi concluído: ' + (e.message||e) + (/colaborador_horarios/.test(e.message||'') ? ' (a atualização do banco de dados de Horários ainda não foi aplicada?)' : ''));
+          }
+          setGravando(false);
+        };
+        const imprimirTermos = () => {
+          const lista = ok.map(l=>({ nome:l.colab.nome, texto:preencherTermo(modeloTermo||HOR_TERMO_PADRAO, l.colab, empresaId, '', horCamposTermo(antesDe(l), valor(l), vigencia)) }));
+          if(imprimirTermosLote('Termo de Mudança de Horário', lista)) setTermosOk(true);
+        };
+        const th = {...s.th, fontSize:11, padding:'6px 8px'}, td = {...s.td, fontSize:12, padding:'6px 8px'};
+        return (
+          <div onClick={onClose} style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.5)",zIndex:300,display:"flex",alignItems:"flex-start",justifyContent:"center",padding:"24px 16px",overflowY:"auto"}}>
+            <div onClick={e=>e.stopPropagation()} style={{...s.card,width:"100%",maxWidth:980,margin:0}}>
+              <div style={s.cardTitle}>📥 Carga de horários (planilha da nova escala)</div>
+              <div style={{fontSize:12,color:C.muted,marginBottom:10,lineHeight:1.5}}>
+                Copie as linhas da planilha no Excel (com o cabeçalho) e cole abaixo, ou escolha um arquivo .csv. Colunas: DEPART., HORÁRIO SEG A SEXTA (antigo), NOVO HORÁRIO, ALMOÇO, Colaborador, ADMISSÃO.
+                Todos passam para Seg → Sex. Você confere tudo antes de gravar, e nada é enviado para a Contabilidade nesta etapa.
+              </div>
+              <textarea style={{...s.input,width:"100%",minHeight:110,fontFamily:"monospace",fontSize:12}} placeholder="Cole aqui a tabela copiada do Excel" value={texto} onChange={e=>{setTexto(e.target.value); setAnalise(null); setTermosOk(false);}}/>
+              <div style={{display:"flex",gap:10,alignItems:"center",flexWrap:"wrap",margin:"10px 0"}}>
+                <input type="file" accept=".csv,.tsv,.txt" onChange={e=>lerArquivo(e.target.files&&e.target.files[0])} style={{fontSize:12}}/>
+                <label style={{fontSize:12,fontWeight:700}}>Vale a partir de <input type="date" style={{...s.input,width:150,display:"inline-block"}} value={vigencia} onChange={e=>{setVigencia(e.target.value); setAnalise(null); setTermosOk(false);}}/></label>
+                <button style={s.btn} disabled={!texto.trim()||!vigencia} onClick={analisar}>🔎 Conferir</button>
+              </div>
+              {analise && <div>
+                {analise.erros.map((e,i)=><div key={i} style={{color:"#991B1B",fontSize:12,fontWeight:700}}>{e}</div>)}
+                <div style={{fontSize:12,margin:"6px 0",fontWeight:700}}>
+                  {analise.linhas.length} linhas · <span style={{color:"#166534"}}>{ok.length} prontas</span> · <span style={{color:"#991B1B"}}>{analise.linhas.length-ok.length} com problema</span> · {quemMuda.length} com mudança para comunicar
+                </div>
+                <div style={{overflowX:"auto",maxHeight:380,overflowY:"auto",border:"1px solid "+C.border,borderRadius:6}}>
+                  <table style={{width:"100%",borderCollapse:"collapse"}}>
+                    <thead><tr>{['Colaborador','Antes','Novo horário','Intervalo','Situação'].map(h=><th key={h} style={th}>{h}</th>)}</tr></thead>
+                    <tbody>{analise.linhas.map((l,i)=>(
+                      <tr key={i} style={{borderTop:"1px solid "+C.border,background:l.problema?"#FEF2F2":undefined}}>
+                        <td style={td}>{l.nome}</td>
+                        <td style={td}>{l.antesEntrada?horFmt(l.antesEntrada)+' às '+horFmt(l.antesSaida):'—'}</td>
+                        <td style={td}>{l.entrada?horFmt(l.entrada)+' às '+horFmt(l.saida):'—'}</td>
+                        <td style={td}>{l.intervalo?horIntervaloFrase(l.intervalo):'—'}</td>
+                        <td style={{...td,color:l.problema?"#991B1B":"#166534",fontWeight:700}}>{l.problema || (l.avisos.length?('✓ '+l.avisos.join('; ')):'✓ Pronto')}</td>
+                      </tr>
+                    ))}</tbody>
+                  </table>
+                </div>
+              </div>}
+              {ok.length>0 && !termosOk && <div style={{margin:"10px 0 0",fontSize:12,color:C.muted,textAlign:"right"}}>Gere os termos para poder gravar.</div>}
+              {msg && <div style={{margin:"10px 0",fontSize:12,fontWeight:700,color:"#991B1B"}}>{msg}</div>}
+              <div style={{display:"flex",gap:10,justifyContent:"flex-end",flexWrap:"wrap",marginTop:12}}>
+                <button style={s.btnOutline} disabled={!ok.length} onClick={imprimirTermos}>🖨️ Gerar os termos ({ok.length})</button>
+                <button style={s.btn} disabled={!ok.length||gravando||!termosOk} onClick={gravar}>{gravando?'Gravando...':`💾 Gravar horários (${ok.length})`}</button>
+                <button style={s.btnOutline} onClick={onClose}>Fechar</button>
+              </div>
+            </div>
+          </div>
+        );
+      }
+
       function ColaboradoresPage({ empresaId, setColabAPI }) {
         // Catálogo centralizado de funções (cadastro em 📋 Planos de Cargos) — usado como
         // dropdown aqui em vez de texto livre, para manter os dados consistentes.
@@ -2661,6 +3124,13 @@
         const [editando, setEditando] = useState(null);
         const [form, setForm] = useState({});
         const [busca, setBusca] = useState("");
+        // Horários (histórico por data de início): horRef = { colaborador_id: [linhas em ordem de data] }
+        const horRef = useRef({});
+        const [horarios, setHorarios] = useState([]);
+        const [horErro, setHorErro] = useState('');
+        const [termoHorChave, setTermoHorChave] = useState('');
+        const [modalCom, setModalCom] = useState(null);
+        const [modalCarga, setModalCarga] = useState(false);
 
         // ── Relatórios ──
         const [relFiltroSetor, setRelFiltroSetor] = useState('');
@@ -2682,6 +3152,7 @@
           salario:"", transporte:"", periculosidade:false,
           codigoDominio:"",
           jornada:"SEG-SAB", dispensadoPonto:false,
+          horEntrada:"", horSaida:"", horIntervalo:"", horVigencia:"", horSoRegistro:false,
           emDesligamento:false, desligamentoAviso:"", desligamentoPrevisto:"",
           contaSalario:false, aditivoContrato:false, usoArmario:false,
           lgpd:false, imagem:false, camera:false, epiUniforme:false,
@@ -2701,7 +3172,8 @@
           salario:Number(c.salario)||0, inss:calcINSS(c.salario), fgts:calcFGTS(c.salario),
           transporte:Number(c.transporte)||0, periculosidade:!!c.periculosidade,
           codigoDominio:c.codigo_dominio||'',
-          jornada:c.jornada||'SEG-SAB', dispensadoPonto:!!c.dispensado_ponto,
+          horarios:horRef.current[c.id]||[],
+          jornada:pvJornadaEm({jornada:c.jornada||'SEG-SAB',horarios:horRef.current[c.id]||[]},toISO(new Date())), dispensadoPonto:!!c.dispensado_ponto,
           contaSalario:!!c.conta_salario, aditivoContrato:!!c.aditivo_contrato,
           usoArmario:!!c.uso_armario, lgpd:!!c.lgpd, imagem:!!c.imagem,
           camera:!!c.camera, epiUniforme:!!c.epi_uniforme,
@@ -2711,6 +3183,22 @@
           termoAssiduidade:!!c.termo_assiduidade,
           termoMudancaHorario:!!c.termo_mudanca_horario, id_supa:c.id
         });
+
+        // Histórico de horários. Tolerante: se a tabela ainda não existe no banco, o cadastro segue funcionando sem ele.
+        const carregarHorarios = async (ids) => {
+          try {
+            const todosIds = Array.from(new Set(ids || []));
+            const out = {};
+            for(let i=0;i<todosIds.length;i+=100){
+              const {data,error} = await _supa.from('colaborador_horarios').select('*').in('colaborador_id',todosIds.slice(i,i+100));
+              if(error) throw error;
+              (data||[]).forEach(r=>{ (out[r.colaborador_id]=out[r.colaborador_id]||[]).push(r); });
+            }
+            const plano = [];
+            Object.keys(out).forEach(k=>{ out[k].sort((a,b)=>a.vigencia_inicio<b.vigencia_inicio?-1:(a.vigencia_inicio>b.vigencia_inicio?1:0)); out[k].forEach(r=>plano.push(r)); });
+            horRef.current = out; setHorarios(plano); setHorErro('');
+          } catch(e){ horRef.current = {}; setHorarios([]); setHorErro(e.message||'erro'); }
+        };
 
         const carregarHistorico = async (colab) => {
           setLoadingHistorico(true);
@@ -2754,6 +3242,7 @@
             const data = (todos||[]).filter(c=>c.ativo===true);
             setLista(data);
             setListaDesligados((todos||[]).filter(c=>c.ativo===false));
+            await carregarHorarios((todos||[]).map(c=>c.id));
             // Merge datas do cache local (nascimento etc. podem não estar no Supabase ainda)
             const nacCache = {};
             try { JSON.parse(localStorage.getItem("rh_colab_api")||"[]").forEach(c=>{ nacCache[normNome(c.nome)]={nascimento:c.nascimento||'',admissao:c.admissao||'',experiencia30:c.experiencia30||'',experiencia90:c.experiencia90||''}; }); } catch(e){}
@@ -2847,6 +3336,8 @@
 
         const abrirNovo = () => { setForm(FORM_VAZIO); setEditando({novo:true}); setStatus(null); setAbaEditar('dados'); setHistoricoAtestados([]); setHistoricoFerias([]); setHistoricoSalario([]); setHistoricoAdiantamentos([]); setHistoricoAdiantamentosFixos([]); setHistoricoGratificacoes([]); setHistoricoExames([]); setTermosExtras({}); setTermosValores({}); setHistoricoTermos([]); };
         const abrirEdicao = c => {
+          const horRows = horRef.current[c.id]||[]; const horUlt = horRows[horRows.length-1]||null;
+          setTermoHorChave('');
           setForm({
             nome:c.nome||'', funcao:c.funcao||'', setor:c.setor||'', cpf:c.cpf||'', rg:c.rg||'', endereco:c.endereco||'',
             telefone:c.telefone||'', chavePix:c.chave_pix||'', email:c.email||'',
@@ -2857,7 +3348,9 @@
             salario:String(c.salario||''), transporte:String(c.transporte||''),
             periculosidade:!!c.periculosidade,
             codigoDominio:c.codigo_dominio||'',
-            jornada:c.jornada||'SEG-SAB',
+            jornada:(horUlt&&horUlt.jornada)||c.jornada||'SEG-SAB',
+            horEntrada:horUlt?horHHMM(horUlt.entrada):'', horSaida:horUlt?horHHMM(horUlt.saida):'', horIntervalo:(horUlt&&horUlt.intervalo)||'',
+            horVigencia:(horUlt&&horUlt.vigencia_inicio>'2000-01-01')?horUlt.vigencia_inicio:'', horSoRegistro:false,
             emDesligamento:!!c.em_desligamento, desligamentoAviso:c.desligamento_aviso||'', desligamentoPrevisto:c.desligamento_previsto||'',
             contaSalario:!!c.conta_salario, aditivoContrato:!!c.aditivo_contrato,
             usoArmario:!!c.uso_armario, lgpd:!!c.lgpd, imagem:!!c.imagem,
@@ -2905,6 +3398,44 @@
           await removerArquivoRH(arq.path);
           setTermosArquivos(p=>{ const n={...p}; delete n[t.id]; return n; });
         };
+        // Situação do horário no formulário: o que vale hoje (antes) x o que foi digitado (depois).
+        const horCalc = () => {
+          const hoje = toISO(new Date());
+          const rows = (editando && editando.id && horRef.current[editando.id]) || [];
+          const vig = form.horVigencia || hoje;
+          const anteriores = rows.filter(r=>r.vigencia_inicio < vig);
+          const ref = anteriores.length ? anteriores[anteriores.length-1] : null;
+          const antes = ref
+            ? {entrada:horHHMM(ref.entrada), saida:horHHMM(ref.saida), intervalo:ref.intervalo||'', jornada:ref.jornada}
+            : {entrada:'', saida:'', intervalo:'', jornada:(editando&&editando.jornada)||'SEG-SAB'};
+          const depois = {entrada:horHHMM(form.horEntrada), saida:horHHMM(form.horSaida), intervalo:String(form.horIntervalo||'').trim(), jornada:form.jornada||'SEG-SAB'};
+          const existente = rows.find(r=>r.vigencia_inicio===vig);
+          const igualExistente = !!existente && horHHMM(existente.entrada)===depois.entrada && horHHMM(existente.saida)===depois.saida
+            && String(existente.intervalo||'').trim()===depois.intervalo && existente.jornada===depois.jornada;
+          const d = horDiff(antes, depois);
+          const primeiro = !ref || (!ref.entrada && !ref.saida);
+          const novoCad = !!(editando && editando.novo);
+          const soRegistro = primeiro && !d.jornada && !!form.horSoRegistro;
+          const mudou = !novoCad && d.algum && !soRegistro && !igualExistente;
+          return {hoje, rows, vig, ref, antes, depois, d, primeiro, novoCad, soRegistro, mudou, existente, igualExistente,
+            mostrarSoRegistro: !novoCad && primeiro && d.algum && !d.jornada && !igualExistente,
+            chave:[vig,depois.entrada,depois.saida,depois.intervalo,depois.jornada].join('|')};
+        };
+        const hc = horCalc();
+        const horNomes = {}; lista.forEach(c=>{ horNomes[c.id]=c.nome; });
+        const horPend = horarios.length ? horMensagens(horItens(horarios, horNomes)) : [];
+        const gerarTermoHorario = () => {
+          const t = termosGlobais.find(x=>/mudan[cç]a de hor[aá]rio/i.test(x.nome||'') && /\{\{\s*horario_novo\s*\}\}/.test(x.modelo_texto||''));
+          const modelo = (t && t.modelo_texto) || HOR_TERMO_PADRAO;
+          const abriu = imprimirTermoHTML('Termo de Mudança de Horário', preencherTermo(modelo, form, empresaId, funcoesCat.find(f=>f.nome===form.funcao)?.atribuicoes, horCamposTermo(hc.antes, hc.depois, hc.vig)));
+          if(abriu) setTermoHorChave(hc.chave);
+        };
+        const reimprimirTermoHorario = () => {
+          const r = hc.rows, u = r[r.length-1], a = r[r.length-2];
+          if(!u || !a) return;
+          const v = x => ({entrada:horHHMM(x.entrada), saida:horHHMM(x.saida), intervalo:x.intervalo||'', jornada:x.jornada});
+          imprimirTermoHTML('Termo de Mudança de Horário', preencherTermo(HOR_TERMO_PADRAO, form, empresaId, '', horCamposTermo(v(a), v(u), u.vigencia_inicio)));
+        };
         const gerarTermo = (t) => {
           if(!t.modelo_texto){ toast('Este termo não tem texto-modelo. Cadastre em 📝 Termos.','error'); return; }
           imprimirTermoHTML(t.nome, preencherTermo(t.modelo_texto, form, empresaId, funcoesCat.find(f=>f.nome===form.funcao)?.atribuicoes));
@@ -2920,6 +3451,18 @@
           if(!form.nome.trim()){ setStatus({ok:false,msg:"Nome é obrigatório."}); return; }
           if(form.emDesligamento && !form.encerramento && !form.desligamentoPrevisto){ setStatus({ok:false,msg:"Informe a data prevista de saída do colaborador em desligamento."}); return; }
           if(form.emDesligamento && !temColunasDesligamento()){ setStatus({ok:false,msg:"❌ O banco ainda não tem os campos de desligamento (migration 20261130120000_rh_desligamento pendente). Nada foi salvo."}); return; }
+          if(hc.mudou){
+            if(horErro){ setStatus({ok:false,msg:"❌ O histórico de horários ainda não está ativo no banco de dados (atualização pendente). Nada foi salvo."}); return; }
+            const ultH = hc.rows[hc.rows.length-1];
+            if(ultH && hc.vig < ultH.vigencia_inicio){ setStatus({ok:false,msg:"A data de início do novo horário não pode ser anterior a "+horDataBR(ultH.vigencia_inicio)+" (último horário registrado)."}); return; }
+            if(termoHorChave !== hc.chave){ setStatus({ok:false,msg:"Gere o termo de mudança de horário antes de salvar."}); return; }
+          }
+          // A jornada do cadastro só muda quando a data de início chega; antes disso o histórico guarda a nova.
+          let jornadaPayload = form.jornada||'SEG-SAB';
+          if(!horErro && !editando.novo){
+            if(hc.mudou){ if(hc.vig > hc.hoje) jornadaPayload = editando.jornada||'SEG-SAB'; }
+            else if(hc.rows.length) jornadaPayload = pvJornadaEm({jornada:editando.jornada||'SEG-SAB',horarios:hc.rows}, hc.hoje);
+          }
           setLoading(true); setStatus(null);
           try {
             const payload = {
@@ -2941,7 +3484,7 @@
               fgts:calcFGTS(parseFloat(String(form.salario).replace(",","."))||0),
               transporte:parseFloat(String(form.transporte).replace(",","."))||0,
               codigo_dominio:String(form.codigoDominio||'').replace(/\D/g,'').slice(0,10)||null,
-              jornada:form.jornada||'SEG-SAB',
+              jornada:jornadaPayload,
               dispensado_ponto:!!form.dispensadoPonto,
               periculosidade:!!form.periculosidade,
               periculosidade_valor:form.periculosidade?calcPericulosidade(parseFloat(String(form.salario).replace(",","."))||0):0,
@@ -2984,6 +3527,36 @@
                   data_vigencia:new Date().toISOString().slice(0,10)
                 });
               }
+            }
+            // Histórico de horários (try/catch próprio: o cadastro já foi salvo acima).
+            let avisoHor = null, abrirCom = false;
+            if(!horErro && data?.id){
+              try {
+                const { data: { session: sessH } } = await _supa.auth.getSession();
+                const quemH = sessH?.user?.email || 'Desconhecido';
+                const horas = {entrada:hc.depois.entrada||null, saida:hc.depois.saida||null, intervalo:hc.depois.intervalo||null};
+                const BASE = '2000-01-01';
+                if(editando.novo){
+                  if(horas.entrada||horas.saida||horas.intervalo){
+                    const r = await _supa.from('colaborador_horarios').upsert({colaborador_id:data.id,vigencia_inicio:BASE,jornada:hc.depois.jornada,...horas,criado_por:quemH},{onConflict:'colaborador_id,vigencia_inicio'});
+                    if(r.error) throw r.error;
+                  }
+                } else if(hc.soRegistro){
+                  const r = hc.ref
+                    ? await _supa.from('colaborador_horarios').update(horas).eq('id',hc.ref.id)
+                    : await _supa.from('colaborador_horarios').upsert({colaborador_id:data.id,vigencia_inicio:BASE,jornada:hc.depois.jornada,...horas,criado_por:quemH},{onConflict:'colaborador_id,vigencia_inicio'});
+                  if(r.error) throw r.error;
+                } else if(hc.mudou){
+                  if(!hc.rows.length){
+                    const rb = await _supa.from('colaborador_horarios').upsert({colaborador_id:data.id,vigencia_inicio:BASE,jornada:hc.antes.jornada,entrada:null,saida:null,intervalo:null,criado_por:quemH},{onConflict:'colaborador_id,vigencia_inicio'});
+                    if(rb.error) throw rb.error;
+                  }
+                  const rn = await _supa.from('colaborador_horarios').upsert({colaborador_id:data.id,vigencia_inicio:hc.vig,jornada:hc.depois.jornada,...horas,aviso_enviado_em:null,criado_por:quemH},{onConflict:'colaborador_id,vigencia_inicio'});
+                  if(rn.error) throw rn.error;
+                  abrirCom = true;
+                }
+              } catch(errHor){ avisoHor = '⚠️ Colaborador salvo, mas houve erro ao gravar o horário: ' + errHor.message; abrirCom = false; }
+              await carregarHorarios([...lista,...listaDesligados,data].map(x=>x.id));
             }
             // Sync all terms to colaborador_termos (assinado + valor livre), com histórico de alterações.
             // Try/catch próprio: uma falha aqui NUNCA deve impedir a gravação dos dados principais do
@@ -3061,8 +3634,13 @@
               }
             }
             const msgBase = editando.novo?"✅ Colaborador adicionado.":(ficouAtivo?"✅ Alterações salvas.":"✅ Colaborador encerrado e movido para inativos.");
-            setStatus(avisoTermos ? {ok:null, msg:avisoTermos} : {ok:true, msg:msgBase});
+            const avisos = [avisoTermos,avisoHor].filter(Boolean).join('\n');
+            setStatus(avisos ? {ok:null, msg:avisos} : {ok:true, msg:msgBase});
             setEditando(null);
+            if(abrirCom){
+              const msgsH = horMensagens(horItens(horRef.current[data.id]||[], {[data.id]:data.nome}));
+              if(msgsH.length) setModalCom(msgsH);
+            }
           } catch(err){ setStatus({ok:false,msg:"❌ Erro: "+err.message}); }
           setLoading(false);
         };
@@ -3190,6 +3768,35 @@
                     <option value="SEG-SEX">Seg → Sex (5x2 — folga sábado)</option>
                   </select>
                   <div style={{fontSize:11,color:C.muted,marginTop:4}}>Define se o sábado conta como dia útil para folha/ponto.</div>
+                </div>
+                <div style={{gridColumn:"1 / -1",marginBottom:14,padding:"12px 14px",borderRadius:8,background:"var(--c-subtle)",border:"1px solid "+C.border}}>
+                  <div style={{fontWeight:700,fontSize:12,color:C.pri,marginBottom:8}}>🕒 Horário de trabalho</div>
+                  <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1.4fr",gap:"0 14px"}}>
+                    <div style={{marginBottom:10}}><label style={s.label}>Entrada</label><input type="time" style={s.input} value={form.horEntrada||''} onChange={e=>setForm(p=>({...p,horEntrada:e.target.value}))}/></div>
+                    <div style={{marginBottom:10}}><label style={s.label}>Saída</label><input type="time" style={s.input} value={form.horSaida||''} onChange={e=>setForm(p=>({...p,horSaida:e.target.value}))}/></div>
+                    <div style={{marginBottom:10}}><label style={s.label}>Intervalo (almoço)</label><input style={s.input} placeholder="12:00 às 13:00 ou 15 minutos" value={form.horIntervalo||''} onChange={e=>setForm(p=>({...p,horIntervalo:e.target.value}))}/></div>
+                  </div>
+                  {horErro && <div style={{fontSize:11,color:C.muted}}>O histórico de horários ainda não está ativo no banco de dados. Até a atualização, o horário não é gravado.</div>}
+                  {!horErro && hc.mostrarSoRegistro && (
+                    <label style={{display:"flex",gap:8,alignItems:"center",cursor:"pointer",fontSize:12,marginBottom:6}}>
+                      <input type="checkbox" checked={!!form.horSoRegistro} onChange={e=>setForm(p=>({...p,horSoRegistro:e.target.checked}))} style={{width:15,height:15}}/>
+                      Só estou registrando o horário atual (não houve mudança, não gera termo nem aviso)
+                    </label>
+                  )}
+                  {!horErro && hc.mudou && (
+                    <div style={{marginTop:6,padding:"10px 12px",borderRadius:6,background:"#FEF9C3",border:"1px solid #F59E0B",color:"#713F12",fontSize:12}}>
+                      <div style={{marginBottom:8,fontWeight:700}}>Mudança de horário: {horComunicado({nome:form.nome||'colaborador',vigencia:hc.vig,antes:hc.antes,depois:hc.depois}).replace(HOR_ABERTURA+': ','')}</div>
+                      <div style={{display:"flex",gap:12,alignItems:"center",flexWrap:"wrap"}}>
+                        <label style={{fontWeight:700}}>Vale a partir de <input type="date" style={{...s.input,width:150,display:"inline-block",marginLeft:6}} value={form.horVigencia||hc.hoje} onChange={e=>setForm(p=>({...p,horVigencia:e.target.value}))}/></label>
+                        <button type="button" style={s.btnOutline} onClick={gerarTermoHorario}>🖨️ Gerar termo de mudança de horário</button>
+                        <span style={{fontWeight:700,color:termoHorChave===hc.chave?"#166534":"#92400E"}}>{termoHorChave===hc.chave?"✓ Termo gerado":"Gere o termo para poder salvar"}</span>
+                      </div>
+                      <div style={{marginTop:6}}>Depois de salvar, o comunicado à Contabilidade aparece para você conferir. Nada é enviado sozinho.</div>
+                    </div>
+                  )}
+                  {!horErro && !hc.mudou && hc.rows.length>=2 && (
+                    <button type="button" style={{...s.btnOutline,fontSize:12,padding:"4px 10px"}} onClick={reimprimirTermoHorario}>🖨️ Reimprimir termo da última mudança</button>
+                  )}
                 </div>
               </div>
               <div style={{marginTop:4,padding:"12px 14px",borderRadius:8,background:form.emDesligamento?"#FEF3C7":"var(--c-subtle)",border:"1px solid "+(form.emDesligamento?"#F59E0B":C.border)}}>
@@ -3344,8 +3951,9 @@
             {!editando.novo && <ConversaWAColaborador colabId={editando.id_supa}/>}
 
             <div style={{display:"flex",gap:10,marginTop:4,marginBottom:12}}>
-              <button onClick={salvar} style={s.btn} disabled={loading}>{loading?"Salvando...":"💾 Salvar"}</button>
+              <button onClick={salvar} style={s.btn} disabled={loading||(hc.mudou&&termoHorChave!==hc.chave)}>{loading?"Salvando...":"💾 Salvar"}</button>
               <button onClick={()=>setEditando(null)} style={s.btnOutline}>Cancelar</button>
+              {hc.mudou && termoHorChave!==hc.chave && <span style={{alignSelf:"center",fontSize:12,color:"#92400E",fontWeight:700}}>Gere o termo de mudança de horário para poder salvar.</span>}
             </div>
 
             <div style={s.card}>
@@ -3552,10 +4160,21 @@
             <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:16}}>
               <div style={{fontSize:20,fontWeight:800,color:C.pri}}>👥 Colaboradores</div>
               <div style={{display:"flex",gap:8}}>
+                <button onClick={()=>setModalCarga(true)} style={s.btnOutline} disabled={loading||!!horErro} title={horErro?'Disponível depois da atualização do banco de dados':'Carregar a nova escala de horários'}>📥 Carga de horários</button>
                 <button onClick={carregar} style={s.btnOutline} disabled={loading}>🔄 Atualizar</button>
                 <button onClick={abrirNovo} style={s.btn}>+ Novo</button>
               </div>
             </div>
+            {horPend.length>0 && (
+              <div style={{padding:"10px 14px",borderRadius:6,marginBottom:14,background:"#FEF9C3",color:"#713F12",fontSize:13,display:"flex",gap:12,alignItems:"center",flexWrap:"wrap"}}>
+                <span>⏳ {horPend.reduce((n,m)=>n+m.nomes.length,0)} mudança(s) de horário ainda não comunicada(s) à Contabilidade.</span>
+                <button style={{...s.btnOutline,fontSize:12,padding:"4px 10px"}} onClick={()=>setModalCom(horPend)}>Revisar e enviar</button>
+              </div>
+            )}
+            {modalCom && <HorariosComunicadoModal mensagens={modalCom} onClose={()=>setModalCom(null)} onEnviado={()=>carregarHorarios([...lista,...listaDesligados].map(x=>x.id))}/>}
+            {modalCarga && <HorariosCargaModal colabs={lista} horarios={horarios} modeloTermo={(termosGlobais.find(x=>/mudan[cç]a de hor[aá]rio/i.test(x.nome||'') && /\{\{\s*horario_novo\s*\}\}/.test(x.modelo_texto||''))||{}).modelo_texto} empresaId={empresaId}
+              onClose={()=>setModalCarga(false)}
+              onGravado={async()=>{ setModalCarga(false); await carregar(); const m = horMensagens(horItens(Object.values(horRef.current).reduce((a,b)=>a.concat(b),[]), horNomes)); if(m.length) setModalCom(m); }}/>}
             {status&&<div style={{padding:"10px 14px",borderRadius:6,marginBottom:14,background:status.ok===true?"#DCFCE7":status.ok===false?"#FEE2E2":"#FEF9C3",color:status.ok===true?"#166534":status.ok===false?"#991B1B":"#713F12",fontSize:13,whiteSpace:"pre-line"}}>{status.msg}</div>}
             <input style={{...s.input,marginBottom:16}} placeholder="Buscar por nome ou função..." value={busca} onChange={e=>setBusca(e.target.value)}/>
 
@@ -11174,7 +11793,7 @@
         const normNome = n => String(n||'').normalize('NFD').replace(/[̀-ͯ]/g,'').toUpperCase().replace(/\s+/g,' ').trim();
         const jornadasMap = React.useMemo(()=>{
           const m={};
-          (colabAPI||[]).forEach(c=>{ const k=normNome(c.nome); if(k) m[k]=c.jornada||'SEG-SAB'; });
+          (colabAPI||[]).forEach(c=>{ const k=normNome(c.nome); if(k) m[k]=c; });
           return m;
         },[colabAPI]);
         const toMin = s => { if(!s||s==='00:00'||s===''||s==='—') return 0; const [h,mm]=String(s).split(':'); return parseInt(h||0)*60+parseInt(mm||0); };
@@ -11430,7 +12049,7 @@
                           const temBatida = horVal(r.real_b1)||horVal(r.real_b2)||horVal(r.real_b3)||horVal(r.real_b4);
                           const temPrev = horVal(r.previsto_e1)||horVal(r.previsto_s1);
                           const isFeriado = feriados.includes(r.data);
-                          const jornada = jornadasMap[normNome(nome)] || 'SEG-SAB';
+                          const jornada = pvJornadaEm(jornadasMap[normNome(nome)]||{}, r.data);
                           const ehSabado = dt.getDay() === 6;
                           const isFolga = jornada === 'SEG-SEX' && ehSabado;
                           const atAuto = !r.status_manual ? atColab[r.data] : undefined;
@@ -12487,7 +13106,7 @@
           const temBatida = diaDados && (horarioValido(diaDados.real.b1) || horarioValido(diaDados.real.b2) || horarioValido(diaDados.real.b3) || horarioValido(diaDados.real.b4));
           // Jornada do colaborador (SEG-SEX = 5x2 não trabalha sábado, SEG-SAB = 6x1 padrão).
           // Se não houver info, assume SEG-SAB (todos os dias úteis previstos contam).
-          const jornada = colabInfo?.jornada || "SEG-SAB";
+          const jornada = pvJornadaEm(colabInfo||{}, iso); // jornada que valia nesse dia (histórico de horários)
           // Dia da semana (0=Dom..6=Sáb). Usar T12:00:00 para evitar offset de timezone.
           const dow = new Date(iso + "T12:00:00").getDay();
           // Domingo nunca conta como dia previsto (afasta qualquer batida residual ou previsão fantasma).
@@ -12602,7 +13221,7 @@
             // Caju R$100 — abatem só falta e atestado de dia inteiro (mesmo critério do
             // vale-transporte); meio período de atestado não abate.
             const dow = dtDia.getDay();
-            const jornada = colabInfo?.jornada || "SEG-SAB";
+            const jornada = pvJornadaEm(colabInfo||{}, iso);
             const foraDaEscala = dow === 0 || (jornada === "SEG-SEX" && dow === 6) || feriados.includes(iso);
             if (!foraDaEscala && !emExperienciaDia && (a.status === "falta" || a.status === "atestado")) {
               descontosCaju100++;
@@ -12617,7 +13236,7 @@
           // ── Caju R$100 (antecipado: dias úteis do MÊS SEGUINTE) ──
           // R$5,00 por dia útil do mês seguinte pela jornada, menos férias e experiência nesse
           // mês, menos faltas e atestados de dia inteiro do período (ver calcularCaju100).
-          const jornadaCaju = colabInfo?.jornada === "SEG-SEX" ? "SEG-SEX" : "SEG-SAB";
+          const jornadaCaju = pvJornadaEm(colabInfo||{}, `${proxAno}-${String(proxMes).padStart(2,"0")}-01`) === "SEG-SEX" ? "SEG-SEX" : "SEG-SAB";
           const caju100 = calcularCaju100({
             diasMes: diasCalendarioCaju(jornadaCaju),
             diasInformados: diasInformadosCaju(jornadaCaju),
@@ -12697,6 +13316,7 @@
               admissao: c.admissao || "",
               nascimento: c.nascimento || "",
               jornada: c.jornada || "SEG-SAB",
+              horarios: c.horarios || [],
               codigoDominio: codigosDominio[nomeKey] || c.codigoDominio || "",
               fonteCadastro: true, fonteCSV: false, dadosCSV: null
             });
@@ -14003,6 +14623,7 @@
         const [ocupado, setOcupado] = React.useState(false);
         const [modelo, setModelo] = React.useState(null); // texto da pergunta em edição
         const [teste, setTeste] = React.useState('');
+        const [contab, setContab] = React.useState(undefined); // WhatsApp da Contabilidade; undefined = banco sem a coluna (migration pendente)
 
         async function enviarTeste() {
           setOcupado(true); setMsg('');
@@ -14022,6 +14643,17 @@
           const erro = c.error || d.error || e.error;
           if (erro) { setMsg('Erro ao carregar: ' + erro.message); return; }
           setDados({ config: c.data, destinos: d.data || [], envios: e.data || [] });
+          // Lido à parte: sem a migration de Horários a coluna não existe e isso não pode derrubar o resto da tela.
+          const cb = await _supa.from('rh_alerta_ponto_config').select('contabilidade_numero').eq('id', true).single();
+          setContab(cb.error ? undefined : (cb.data.contabilidade_numero || ''));
+        }
+
+        async function salvarContab(valor) {
+          let d = String(valor || '').replace(/\D/g, '');
+          if (d.startsWith('0') && (d.length === 11 || d.length === 12)) d = d.slice(1);
+          if (d.length === 10 || d.length === 11) d = '55' + d;
+          if (d && !/^55\d{10,11}$/.test(d)) { setMsg('Informe o número da Contabilidade com DDD.'); return; }
+          if (await gravar(_supa.from('rh_alerta_ponto_config').update({ contabilidade_numero: d || null }).eq('id', true))) setMsg('WhatsApp da Contabilidade salvo ✓');
         }
         React.useEffect(() => { carregar(); }, []);
 
@@ -14122,6 +14754,18 @@
                   <input style={{...s.input,width:180}} placeholder="Número para teste" value={teste} onChange={e=>setTeste(e.target.value)}/>
                   <button style={s.btn} disabled={ocupado||!teste.trim()||modelo!==null} onClick={enviarTeste}>📤 Enviar teste</button>
                 </div>
+              </div>
+              <div style={{borderTop:'1px solid '+C.border,marginTop:16,paddingTop:12}}>
+                <div style={{fontWeight:700,color:C.pri,fontSize:13,marginBottom:4}}>🧾 Contabilidade (comunicado de mudança de horário)</div>
+                {contab === undefined
+                  ? <div style={{fontSize:12,color:C.muted}}>Disponível depois da atualização do banco de dados (migration de Horários).</div>
+                  : <React.Fragment>
+                      <div style={{fontSize:12,color:C.muted,marginBottom:8}}>Número que recebe o comunicado quando o horário de alguém muda. O envio só acontece quando você clica em "Enviar à Contabilidade" em Colaboradores, nunca sozinho. Telefone fixo com WhatsApp Business também vale.</div>
+                      <div style={{display:'flex',gap:8,flexWrap:'wrap',alignItems:'center'}}>
+                        <input key={contab} style={{...s.input,width:220}} placeholder="(62) 3921-0000" defaultValue={contab ? '+' + contab : ''}
+                          onBlur={e=>{ const atual = contab ? '+' + contab : ''; if (e.target.value.trim() !== atual) salvarContab(e.target.value); }}/>
+                      </div>
+                    </React.Fragment>}
               </div>
             </React.Fragment>}
             {msg && <div style={{marginTop:10,fontSize:12,fontWeight:700}}>{msg}</div>}
@@ -15627,6 +16271,15 @@
         async function _carregarColab(){
           const {data,error}=await _supa.from('colaboradores').select('*').eq('empresa_id',empresaId).eq('ativo',true).order('nome');
           if(!error && data && data.length>0){
+            // Histórico de horários (jornada por data de início). Tolerante: sem a tabela, usa só a jornada do cadastro.
+            const horPorColab = {};
+            try {
+              for(let i=0;i<data.length;i+=100){
+                const rh = await _supa.from('colaborador_horarios').select('colaborador_id,vigencia_inicio,jornada').in('colaborador_id',data.slice(i,i+100).map(c=>c.id));
+                if(rh.error) break;
+                (rh.data||[]).forEach(r=>{ (horPorColab[r.colaborador_id]=horPorColab[r.colaborador_id]||[]).push(r); });
+              }
+            } catch(e){}
             setColabAPI(data.map(c=>({
               nome:c.nome, setor:c.setor||'', funcao:c.funcao||'', cpf:c.cpf||'',
               telefone:c.telefone||'', chavePix:c.chave_pix||'', email:c.email||'',
@@ -15634,7 +16287,8 @@
               experiencia30:c.experiencia_30||'', experiencia90:c.experiencia_90||'',
               salario:Number(c.salario)||0, inss:calcINSS(c.salario), fgts:calcFGTS(c.salario),
               transporte:Number(c.transporte)||0, periculosidade:!!c.periculosidade,
-              jornada:c.jornada||'SEG-SAB', dispensadoPonto:!!c.dispensado_ponto,
+              horarios:horPorColab[c.id]||[],
+              jornada:pvJornadaEm({jornada:c.jornada||'SEG-SAB',horarios:horPorColab[c.id]||[]},toISO(new Date())), dispensadoPonto:!!c.dispensado_ponto,
               contaSalario:!!c.conta_salario, aditivoContrato:!!c.aditivo_contrato,
               usoArmario:!!c.uso_armario, lgpd:!!c.lgpd, imagem:!!c.imagem,
               camera:!!c.camera, epiUniforme:!!c.epi_uniforme,
@@ -15859,7 +16513,7 @@
         // Mapa de jornada cadastrada no perfil do colaborador (chave: nome normalizado)
         const normNome = n => String(n||'').normalize('NFD').replace(/[̀-ͯ]/g,'').toUpperCase().replace(/\s+/g,' ').trim();
         const jornadaPorNome = {};
-        (colabAPI||[]).forEach(c=>{ if(c?.nome) jornadaPorNome[normNome(c.nome)] = c.jornada || 'SEG-SAB'; });
+        (colabAPI||[]).forEach(c=>{ if(c?.nome) jornadaPorNome[normNome(c.nome)] = c; });
         const empMap={};
         data.forEach(r=>{
           const dt=new Date(r.data+'T12:00:00');
@@ -15873,7 +16527,8 @@
         const emps=Object.values(empMap).map((e,i)=>{
           // Prioriza a jornada cadastrada no perfil do colaborador (Colaboradores > Jornada de Trabalho).
           // Apenas se não houver cadastro é que cai no fallback de auto-detecção pelo sábado.
-          const jornadaCadastro = jornadaPorNome[normNome(e.nome)];
+          const colabVT = jornadaPorNome[normNome(e.nome)];
+          const jornadaCadastro = colabVT ? pvJornadaEm(colabVT, semanaFim) : undefined; // jornada no fim da semana (sábado conta pela escala em vigor)
           const escalaFinal = jornadaCadastro || (e.trabalhouSab ? "SEG-SAB" : "SEG-SEX");
           return {
             id:i+1,cracha:e.cracha,nome:e.nome,
@@ -15905,9 +16560,10 @@
             // quando disponível. Evita marcar como SEG-SEX um colaborador SEG-SAB que faltou no sábado.
             const normNome = n => String(n||'').normalize('NFD').replace(/[̀-ͯ]/g,'').toUpperCase().replace(/\s+/g,' ').trim();
             const jornadaPorNome = {};
-            (colabAPI||[]).forEach(c=>{ if(c?.nome) jornadaPorNome[normNome(c.nome)] = c.jornada || 'SEG-SAB'; });
+            (colabAPI||[]).forEach(c=>{ if(c?.nome) jornadaPorNome[normNome(c.nome)] = c; });
             emps.forEach(emp => {
-              const j = jornadaPorNome[normNome(emp.nome)];
+              const cVT = jornadaPorNome[normNome(emp.nome)];
+              const j = cVT ? pvJornadaEm(cVT, fim) : undefined;
               if(j) emp.escala = j;
             });
             setEmployees(emps.map((emp,i)=>({...emp,id:i+1})));
