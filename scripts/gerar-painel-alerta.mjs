@@ -15,7 +15,7 @@ export function gerarPainel() {
   if (!feriados) throw new Error('calcularFeriadosBR não encontrada no index.html');
   return '// GERADO por scripts/gerar-painel-alerta.mjs a partir do index.html. Não edite à mão.\n'
     + extrairBlocoPontoVivo(html) + feriados[0]
-    + '\nexport { pvNorm, pvCpf, pvEscalaPorColab, pvMontarPainel, pvLeituraConfiavel, calcularFeriadosBR };\n';
+    + '\nexport { pvNorm, pvCpf, pvEscalaPorColab, pvJornadaEm, pvMontarPainel, pvLeituraConfiavel, calcularFeriadosBR };\n';
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) writeFileSync(destino, gerarPainel());

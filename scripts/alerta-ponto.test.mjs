@@ -14,6 +14,14 @@ test('número recebe o DDI e recusa incompleto', () => {
   assert.equal(numeroParaEnvio('90000-0000'), null);
 });
 
+test('fixo com zero antes do DDD perde o zero (Contabilidade)', () => {
+  assert.equal(numeroParaEnvio('062 3921-0000'), '556239210000');
+  assert.equal(numeroParaEnvio('(62) 3921-0000'), '556239210000');
+  assert.equal(numeroParaEnvio('556239210000'), '556239210000');
+  assert.equal(numeroParaEnvio('0 62 90000-0000'), '5562900000000');
+  assert.equal(numeroParaEnvio('3921-0000'), null);
+});
+
 test('hora de Goiás e janela do automático', () => {
   assert.deepEqual(agoraLocal(new Date('2026-12-08T12:05:00Z')), { iso: '2026-12-08', hora: '09:05', min: 545 });
   assert.equal(naJanela('09:00:00', 539), false);

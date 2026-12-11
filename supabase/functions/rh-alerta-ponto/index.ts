@@ -1,7 +1,8 @@
 // deno-lint-ignore-file no-explicit-any
 /**
  * WhatsApp do RH (DigiSAC): lista de faltantes e atrasados para a gerência e pergunta a quem não bateu ponto.
- * Ações: 'previa', 'enviar' (lista agora), 'teste' (pergunta para um número), 'conexoes' e 'auto' (pg_cron).
+ * Ações: 'previa', 'enviar' (lista agora), 'teste' (pergunta para um número), 'conexoes', 'auto' (pg_cron)
+ * e 'comunicado_horario' (aviso de mudança de horário à Contabilidade; só administrador, nunca automático).
  * Implante SEM verificação de JWT: exige o segredo do cofre (x-cron-secret) ou login de administrador.
  */
 import { createClient } from 'npm:@supabase/supabase-js@2'
@@ -58,6 +59,11 @@ async function painelDoDia(db: any, instante: Date) {
       todas(() => db.from('ferias').select('nome').eq('empresa_id', emp).not('status', 'in', '(cancelado,nao_gozado)').lte('gozo_inicio', iso).gte('gozo_fim', iso).order('id')),
     ])
     batidasHoje += batidas.length
+    // Histórico de horários (jornada que valia em cada data). Sem a tabela (migration pendente), usa a jornada do cadastro.
+    const { data: horarios } = await db.from('colaborador_horarios').select('colaborador_id,vigencia_inicio,jornada').lte('vigencia_inicio', iso)
+    const horariosDe: Record<string, any[]> = {}
+    for (const h of horarios ?? []) (horariosDe[h.colaborador_id] ??= []).push(h)
+    for (const c of colabs) c.horarios = horariosDe[c.id] ?? []
     const dispensados = new Set(colabs.filter(c => c.dispensado_ponto).map(c => pvCpf(c.cpf)).filter(Boolean))
     const { linhas } = pvMontarPainel({
       iso, ehHoje: true, agoraMin: min, feriadosSet,
@@ -122,6 +128,8 @@ async function desfalques(db: any, p: Awaited<ReturnType<typeof painelDoDia>>) {
 }
 
 type Wa = { base: string; token: string; serviceId: string }
+
+const ABERTURA_COMUNICADO = 'COMUNICADO DE ALTERAÇÃO DE HORÁRIO'
 
 /** Manda um texto pela conexão do RH. Retorna o id externo ou o erro. */
 async function enviar(wa: Wa, numero: string, texto: string): Promise<{ id: string | null; erro: string | null }> {
@@ -198,7 +206,7 @@ Deno.serve(async (req) => {
   const url = Deno.env.get('SUPABASE_URL')!
   const db: any = createClient(url, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!, { auth: { persistSession: false } })
 
-  let corpo: { acao?: string; numero?: string } = {}
+  let corpo: { acao?: string; numero?: string; texto?: string; ref?: string; ids?: string[]; forcar?: boolean } = {}
   try { corpo = await req.json() } catch { /* corpo vazio */ }
   const acao = corpo.acao ?? ''
 
@@ -223,7 +231,7 @@ Deno.serve(async (req) => {
   }
   if (!autorizado) return resposta({ erro: 'Só administradores podem usar o alerta de ponto.' }, 401)
 
-  if (!['previa', 'enviar', 'teste', 'conexoes', 'auto'].includes(acao)) return resposta({ erro: 'Pedido inválido.' }, 400)
+  if (!['previa', 'enviar', 'teste', 'conexoes', 'auto', 'comunicado_horario'].includes(acao)) return resposta({ erro: 'Pedido inválido.' }, 400)
 
   try {
     const { data: config, error: erroConfig } = await db.from('rh_alerta_ponto_config').select('*').eq('id', true).single()
@@ -242,6 +250,30 @@ Deno.serve(async (req) => {
     }
 
     const agora = agoraLocal(new Date())
+
+    // Comunicado de mudança de horário à Contabilidade: só quando um administrador pede (botão no app).
+    // Fica registrado em rh_alerta_ponto_envios e a mesma ref não sai duas vezes sem forcar.
+    if (acao === 'comunicado_horario') {
+      if (segredo) return resposta({ erro: 'O comunicado só sai por pedido de um administrador.' }, 403)
+      const texto = String(corpo.texto ?? '').trim()
+      const ref = String(corpo.ref ?? '').trim().slice(0, 200)
+      if (!texto.startsWith(ABERTURA_COMUNICADO) || texto.length > 4000) return resposta({ erro: 'Texto do comunicado inválido.' }, 400)
+      if (!ref) return resposta({ erro: 'Falta a referência do comunicado.' }, 400)
+      const numero = numeroParaEnvio(config.contabilidade_numero)
+      if (!numero) return resposta({ erro: 'O WhatsApp da Contabilidade ainda não foi configurado.' }, 422)
+      if (!conexao) return semConexao()
+      const refEnvio = corpo.forcar ? `${ref}#${Date.now()}` : ref
+      const { data: reserva } = await db.from('rh_alerta_ponto_envios')
+        .insert({ data: agora.iso, numero, nome: 'Contabilidade', origem: 'comunicado_horario', ref: refEnvio, texto }).select('id').single()
+      if (!reserva) return resposta({ erro: 'Este comunicado já foi enviado à Contabilidade.', jaEnviado: true }, 409)
+      const { erro } = await enviar(wa, numero, texto)
+      await db.from('rh_alerta_ponto_envios').update({ status: erro ? 'erro' : 'enviado', erro }).eq('id', reserva.id)
+      if (erro) return resposta({ erro }, 502)
+      const ids = (Array.isArray(corpo.ids) ? corpo.ids : []).filter(i => typeof i === 'string').slice(0, 500)
+      if (ids.length) await db.from('colaborador_horarios').update({ aviso_enviado_em: new Date().toISOString() }).in('id', ids)
+      return resposta({ ok: true })
+    }
+
     if (acao === 'teste') {
       const numero = numeroParaEnvio(corpo.numero)
       if (!numero) return resposta({ erro: 'Informe o número com DDD.' }, 400)

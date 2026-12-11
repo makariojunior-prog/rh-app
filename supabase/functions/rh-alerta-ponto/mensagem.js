@@ -2,7 +2,9 @@
 
 // Número só com dígitos e DDI 55; null se não for um telefone brasileiro com DDD.
 export function numeroParaEnvio(numero) {
-  const d = String(numero || '').replace(/\D/g, '');
+  let d = String(numero || '').replace(/\D/g, '');
+  // Fixo escrito com o zero do DDD (062 3921-0000): o zero não faz parte do número.
+  if (d.startsWith('0') && (d.length === 11 || d.length === 12)) d = d.slice(1);
   if (d.length === 10 || d.length === 11) return '55' + d;
   if ((d.length === 12 || d.length === 13) && d.startsWith('55')) return d;
   return null;
