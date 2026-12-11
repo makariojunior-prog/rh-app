@@ -1,5 +1,5 @@
 -- Horários de trabalho com data de início (vigência) + aviso à Contabilidade por WhatsApp.
--- NÃO aplicado em produção: rodar só na publicação, depois do OK do Makário (ver o PR).
+-- Aplicado em produção em 11/12/2026 (colaboradores.id é text, não uuid; por isso colaborador_id é text).
 --
 -- 1) colaborador_horarios: histórico de horários. Cada mudança vira uma linha nova com a data em que
 --    passa a valer (vigencia_inicio). Nada é apagado nem editado: folha e ponto de datas antigas
@@ -11,7 +11,7 @@
 
 create table if not exists public.colaborador_horarios (
   id uuid primary key default gen_random_uuid(),
-  colaborador_id uuid not null references public.colaboradores(id) on delete cascade,
+  colaborador_id text not null references public.colaboradores(id) on delete cascade,
   vigencia_inicio date not null,
   jornada text not null default 'SEG-SAB' check (jornada in ('SEG-SAB', 'SEG-SEX')),
   entrada text,            -- 'HH:MM'
@@ -32,6 +32,7 @@ create policy rh_membro on public.colaborador_horarios for all to authenticated
   using (public.rh_is_member()) with check (public.rh_is_member());
 
 grant select, insert, update, delete on public.colaborador_horarios to authenticated, service_role;
+revoke all on public.colaborador_horarios from anon;
 
 -- Linha-base (jornada de hoje). Não mexe em quem já tem histórico.
 insert into public.colaborador_horarios (colaborador_id, vigencia_inicio, jornada, criado_por)
