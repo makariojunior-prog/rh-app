@@ -87,7 +87,7 @@ Ao criar uma nova `...Page` ou adicionar/remover mais de ~100 linhas no `index.h
 registrado, **avise o usuário** (uma frase) e ofereça atualizar o mapa e o total. Se este arquivo passar
 de ~80 linhas, avise também.
 
-Ouvidoria: OuvidoriaPage tem a aba **QR Code / Cartaz** (QR do formul�rio p�blico, cartaz A4 em PNG/PDF e QR avulso em PNG/PDF vetorial). O desenho fica no bloco puro CARTAZ:INICIO/FIM do <head> (testes em scripts/cartaz.test.mjs); o QR vem do qrcode-generator (CDN sob demanda, devDependency s� para os testes). Subdom�nio ouvidoria.cantinaemcasa.com reescreve tudo para /ouvidoria/index.html (ercel.json).
+Ouvidoria: OuvidoriaPage tem a aba **QR Code / Cartaz** (QR do formulário público, cartaz A4 em PNG/PDF e QR avulso em PNG/PDF vetorial). O desenho fica no bloco puro CARTAZ:INICIO/FIM do <head> (testes em scripts/cartaz.test.mjs); o QR vem do qrcode-generator (CDN sob demanda, devDependency só para os testes). Subdomínio ouvidoria.cantinaemcasa.com reescreve tudo para /ouvidoria/index.html (`vercel.json`).
 
 ## Chamados entre áreas
 
