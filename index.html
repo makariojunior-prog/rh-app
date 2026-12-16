@@ -658,7 +658,10 @@
     // Hash curto e estável (referência do comunicado: a mesma mudança não sai duas vezes por engano).
     function horHash(txt){ var h = 5381; for(var i = 0; i < txt.length; i++) h = ((h * 33) ^ txt.charCodeAt(i)) >>> 0; return h.toString(36); }
 
-    // Mudanças ainda não comunicadas, a partir das linhas de colaborador_horarios.
+    // Valor de aviso_enviado_em quando o RH dispensou o comunicado: tira a mudança dos pendentes sem parecer um envio.
+    var HOR_AVISO_DISPENSADO = '1970-01-01T00:00:00Z';
+
+    // Mudanças ainda não comunicadas (nem dispensadas), a partir das linhas de colaborador_horarios.
     // A primeira linha de cada pessoa é a base (o que já valia): não gera comunicado.
     // linhas: [{id,colaborador_id,vigencia_inicio,jornada,entrada,saida,intervalo,aviso_enviado_em}]; nomes: { colaborador_id: nome }.
     function horItens(linhas, nomes){
@@ -3166,7 +3169,7 @@
           salario:"", transporte:"", periculosidade:false,
           codigoDominio:"",
           jornada:"SEG-SAB", dispensadoPonto:false,
-          horEntrada:"", horSaida:"", horIntervalo:"", horVigencia:"", horSoRegistro:false,
+          horEntrada:"", horSaida:"", horIntervalo:"", horVigencia:"", horSoRegistro:false, horSemAviso:false,
           emDesligamento:false, desligamentoAviso:"", desligamentoPrevisto:"",
           contaSalario:false, aditivoContrato:false, usoArmario:false,
           lgpd:false, imagem:false, camera:false, epiUniforme:false,
@@ -3364,7 +3367,7 @@
             codigoDominio:c.codigo_dominio||'',
             jornada:(horUlt&&horUlt.jornada)||c.jornada||'SEG-SAB',
             horEntrada:horUlt?horHHMM(horUlt.entrada):'', horSaida:horUlt?horHHMM(horUlt.saida):'', horIntervalo:(horUlt&&horUlt.intervalo)||'',
-            horVigencia:(horUlt&&horUlt.vigencia_inicio>'2000-01-01')?horUlt.vigencia_inicio:'', horSoRegistro:false,
+            horVigencia:(horUlt&&horUlt.vigencia_inicio>'2000-01-01')?horUlt.vigencia_inicio:'', horSoRegistro:false, horSemAviso:false,
             emDesligamento:!!c.em_desligamento, desligamentoAviso:c.desligamento_aviso||'', desligamentoPrevisto:c.desligamento_previsto||'',
             contaSalario:!!c.conta_salario, aditivoContrato:!!c.aditivo_contrato,
             usoArmario:!!c.uso_armario, lgpd:!!c.lgpd, imagem:!!c.imagem,
@@ -3432,6 +3435,7 @@
           const soRegistro = primeiro && !d.jornada && !!form.horSoRegistro;
           const mudou = !novoCad && d.algum && !soRegistro && !igualExistente;
           return {hoje, rows, vig, ref, antes, depois, d, primeiro, novoCad, soRegistro, mudou, existente, igualExistente,
+            semAviso: mudou && d.jornada && !!form.horSemAviso,
             mostrarSoRegistro: !novoCad && primeiro && d.algum && !d.jornada && !igualExistente,
             chave:[vig,depois.entrada,depois.saida,depois.intervalo,depois.jornada].join('|')};
         };
@@ -3565,9 +3569,9 @@
                     const rb = await _supa.from('colaborador_horarios').upsert({colaborador_id:data.id,vigencia_inicio:BASE,jornada:hc.antes.jornada,entrada:null,saida:null,intervalo:null,criado_por:quemH},{onConflict:'colaborador_id,vigencia_inicio'});
                     if(rb.error) throw rb.error;
                   }
-                  const rn = await _supa.from('colaborador_horarios').upsert({colaborador_id:data.id,vigencia_inicio:hc.vig,jornada:hc.depois.jornada,...horas,aviso_enviado_em:null,criado_por:quemH},{onConflict:'colaborador_id,vigencia_inicio'});
+                  const rn = await _supa.from('colaborador_horarios').upsert({colaborador_id:data.id,vigencia_inicio:hc.vig,jornada:hc.depois.jornada,...horas,aviso_enviado_em:hc.semAviso?HOR_AVISO_DISPENSADO:null,criado_por:quemH},{onConflict:'colaborador_id,vigencia_inicio'});
                   if(rn.error) throw rn.error;
-                  abrirCom = true;
+                  abrirCom = !hc.semAviso;
                 }
               } catch(errHor){ avisoHor = '⚠️ Colaborador salvo, mas houve erro ao gravar o horário: ' + errHor.message; abrirCom = false; }
               await carregarHorarios([...lista,...listaDesligados,data].map(x=>x.id));
@@ -3805,7 +3809,13 @@
                         <button type="button" style={s.btnOutline} onClick={gerarTermoHorario}>🖨️ Gerar termo de mudança de horário</button>
                         <span style={{fontWeight:700,color:termoHorChave===hc.chave?"#166534":"#92400E"}}>{termoHorChave===hc.chave?"✓ Termo gerado":"Gere o termo para poder salvar"}</span>
                       </div>
-                      <div style={{marginTop:6}}>Depois de salvar, o comunicado à Contabilidade aparece para você conferir. Nada é enviado sozinho.</div>
+                      {hc.d.jornada && (
+                        <label style={{display:"flex",gap:8,alignItems:"center",cursor:"pointer",marginTop:8,fontWeight:700}}>
+                          <input type="checkbox" checked={!!form.horSemAviso} onChange={e=>setForm(p=>({...p,horSemAviso:e.target.checked}))} style={{width:15,height:15}}/>
+                          Só alterar, sem avisar a Contabilidade (o termo continua obrigatório)
+                        </label>
+                      )}
+                      <div style={{marginTop:6}}>{hc.semAviso ? 'Depois de salvar, esta mudança não gera comunicado nem fica nos pendentes.' : 'Depois de salvar, o comunicado à Contabilidade aparece para você conferir. Nada é enviado sozinho.'}</div>
                     </div>
                   )}
                   {!horErro && !hc.mudou && hc.rows.length>=2 && (

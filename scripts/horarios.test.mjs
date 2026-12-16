@@ -147,6 +147,17 @@ test('mudanças pendentes: base não conta, enviadas não voltam, uma mensagem p
   assert.equal(H.horMensagens(H.horItens([base('a'), nova('a')], nomes))[0].ref, so[0].ref);
 });
 
+test('mudança com o aviso à Contabilidade dispensado não fica nos pendentes', () => {
+  const linha = (id, vig, jornada, aviso) => ({ id, colaborador_id: 'a', vigencia_inicio: vig, jornada, entrada: '08:06', saida: '17:30', intervalo: '', aviso_enviado_em: aviso });
+  const base = linha('base', '2000-01-01', 'SEG-SAB', null);
+  const dispensada = linha('dias', '2026-12-16', 'SEG-SEX', H.HOR_AVISO_DISPENSADO);
+  assert.deepEqual(H.horItens([base, dispensada], { a: 'ANA' }), []);
+  // uma mudança posterior volta a avisar, comparada com a que foi dispensada
+  const seguinte = { ...linha('depois', '2027-01-04', 'SEG-SEX', null), entrada: '07:00' };
+  const itens = H.horItens([base, dispensada, seguinte], { a: 'ANA' });
+  assert.deepEqual(itens.map((i) => [i.id, i.antes.jornada, i.antes.entrada]), [['depois', 'SEG-SEX', '08:06']]);
+});
+
 test('painel do ponto: sábado antes da mudança ainda é dia de trabalho', () => {
   const colab = { nome: 'ANA', cpf: '', jornada: 'SEG-SEX', horarios: [
     { vigencia_inicio: '2000-01-01', jornada: 'SEG-SAB' }, { vigencia_inicio: '2026-12-16', jornada: 'SEG-SEX' }] };
