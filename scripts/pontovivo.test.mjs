@@ -33,6 +33,21 @@ test('horário cadastrado com data de início manda sobre a escala do iPonto, de
   assert.equal(linha(qua, [base, { ...nova, entrada: null, saida: null, intervalo: null }], ['08:02']).previsto.e1, '07:30');
 });
 
+test('horário atual registrado na linha-base também manda sobre a escala', () => {
+  const antiga = { e1: '07:30', s1: '12:00', e2: '13:12', s2: '17:30' };
+  const painel = (base) => pvMontarPainel({
+    iso: '2026-12-16', ehHoje: true, agoraMin: 600,
+    colabs: [{ nome: 'Ana', cpf: '11111111111', jornada: 'SEG-SEX', horarios: [{ vigencia_inicio: '2000-01-01', jornada: 'SEG-SEX', ...base }] }],
+    batidas: [{ cpf: '11111111111', hora: '08:02' }],
+    escalas: { ANA: { 3: antiga } },
+  }).linhas[0];
+
+  const registrada = painel({ entrada: '08:06', saida: '17:30', intervalo: '12:00 as 13:00' });
+  assert.equal(registrada.status, 'presente');
+  assert.deepEqual(registrada.previsto, { e1: '08:06', s1: '12:00', e2: '13:00', s2: '17:30' });
+  assert.deepEqual(painel({ entrada: null, saida: null, intervalo: null }).previsto, antiga);
+});
+
 test('horário cadastrado não muda o sábado', () => {
   const sabado = { e1: '07:00', s1: '', e2: '', s2: '11:00' };
   const c = { nome: 'Ana', cpf: '11111111111', jornada: 'SEG-SAB',
