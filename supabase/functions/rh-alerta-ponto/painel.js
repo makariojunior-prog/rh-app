@@ -42,6 +42,20 @@
       return (melhor&&melhor.jornada) || (c&&c.jornada) || 'SEG-SAB';
     }
 
+    // Horário previsto em `iso`: de segunda a sexta, uma mudança de horário cadastrada no app (linha depois
+    // da base) manda sobre a escala do CSV do iPonto, que só muda quando um CSV novo é importado.
+    // Antes da mudança, no sábado ou sem horário cadastrado, vale a escala. Intervalo em texto livre mantém o da escala.
+    function pvPrevistoEm(c, iso, escala){
+      var dw=pvDow(iso), h=(c&&c.horarios)||[], melhor=null;
+      if(dw<1||dw>5) return escala;
+      for(var i=0;i<h.length;i++){
+        if(h[i].vigencia_inicio<=iso && (!melhor||h[i].vigencia_inicio>melhor.vigencia_inicio)) melhor=h[i];
+      }
+      if(!melhor || melhor.vigencia_inicio<='2000-01-01' || pvMin(melhor.entrada)==null) return escala;
+      var iv=/^(\d{1,2}:\d{2}) às (\d{1,2}:\d{2})$/.exec(String(melhor.intervalo||'')), e=escala||{};
+      return { e1:melhor.entrada, s1:iv?iv[1]:(e.s1||''), e2:iv?iv[2]:(e.e2||''), s2:melhor.saida||e.s2||'' };
+    }
+
     function pvFolga(iso, jornada, feriadosSet){
       var dw=pvDow(iso);
       return dw===0 || (jornada==='SEG-SEX' && dw===6) || !!(feriadosSet && feriadosSet.has(iso));
@@ -102,7 +116,7 @@
         var cpf=pvCpf(c.cpf), k=pvNorm(c.nome);
         var bat=cpf&&porCpf[cpf]?porCpf[cpf].slice().sort():[];
         if(cpf&&porCpf[cpf]) usados[cpf]=true;
-        var previsto=(o.escalas&&o.escalas[k]&&o.escalas[k][dw])||null;
+        var previsto=pvPrevistoEm(c, o.iso, (o.escalas&&o.escalas[k]&&o.escalas[k][dw])||null);
         var aus=(o.ausencias&&o.ausencias[k]&&o.ausencias[k][o.iso])||null;
         var st=pvStatus({batidas:bat, previsto:previsto, ausencia:aus, folga:pvFolga(o.iso,pvJornadaEm(c,o.iso),o.feriadosSet),
           agoraMin:o.agoraMin, ehHoje:o.ehHoje, tolerancia:o.tolerancia});

@@ -60,7 +60,7 @@ async function painelDoDia(db: any, instante: Date) {
     ])
     batidasHoje += batidas.length
     // Histórico de horários (jornada que valia em cada data). Sem a tabela (migration pendente), usa a jornada do cadastro.
-    const { data: horarios } = await db.from('colaborador_horarios').select('colaborador_id,vigencia_inicio,jornada').lte('vigencia_inicio', iso)
+    const { data: horarios } = await db.from('colaborador_horarios').select('colaborador_id,vigencia_inicio,jornada,entrada,saida,intervalo').lte('vigencia_inicio', iso)
     const horariosDe: Record<string, any[]> = {}
     for (const h of horarios ?? []) (horariosDe[h.colaborador_id] ??= []).push(h)
     for (const c of colabs) c.horarios = horariosDe[c.id] ?? []
