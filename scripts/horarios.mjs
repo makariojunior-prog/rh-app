@@ -10,7 +10,7 @@ const INICIO = '// ===== HORARIOS:INICIO =====';
 const FIM = '// ===== HORARIOS:FIM =====';
 
 const NOMES = [
-  'HOR_VIGENCIA_CARGA', 'HOR_TERMO_PADRAO', 'HOR_ABERTURA', 'horHHMM', 'horFmt', 'horDataBR', 'horParseFaixa', 'horIntervalo',
+  'HOR_VIGENCIA_CARGA', 'HOR_AVISO_DISPENSADO', 'HOR_TERMO_PADRAO', 'HOR_ABERTURA', 'horHHMM', 'horFmt', 'horDataBR', 'horParseFaixa', 'horIntervalo',
   'horIntervaloFrase', 'horParseTabela', 'horCasar', 'horDiff', 'horComunicado', 'horResumo', 'horResumoPartes', 'horItens', 'horMensagens', 'horCamposTermo', 'pvMontarPainel', 'pvJornadaEm',
 ];
 
