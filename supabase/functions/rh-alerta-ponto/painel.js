@@ -42,17 +42,17 @@
       return (melhor&&melhor.jornada) || (c&&c.jornada) || 'SEG-SAB';
     }
 
-    // Horário previsto em `iso`: de segunda a sexta, uma mudança de horário cadastrada no app (linha depois
-    // da base) manda sobre a escala do CSV do iPonto, que só muda quando um CSV novo é importado.
-    // Antes da mudança, no sábado ou sem horário cadastrado, vale a escala. Intervalo em texto livre mantém o da escala.
+    // Horário previsto em `iso`: de segunda a sexta, o horário gravado no app (mudança com data ou o "horário
+    // atual" registrado na linha-base) manda sobre a escala do CSV do iPonto, que só muda com um CSV novo.
+    // Antes da mudança, no sábado ou sem horário gravado, vale a escala. Intervalo em texto livre mantém o da escala.
     function pvPrevistoEm(c, iso, escala){
       var dw=pvDow(iso), h=(c&&c.horarios)||[], melhor=null;
       if(dw<1||dw>5) return escala;
       for(var i=0;i<h.length;i++){
         if(h[i].vigencia_inicio<=iso && (!melhor||h[i].vigencia_inicio>melhor.vigencia_inicio)) melhor=h[i];
       }
-      if(!melhor || melhor.vigencia_inicio<='2000-01-01' || pvMin(melhor.entrada)==null) return escala;
-      var iv=/^(\d{1,2}:\d{2}) às (\d{1,2}:\d{2})$/.exec(String(melhor.intervalo||'')), e=escala||{};
+      if(!melhor || pvMin(melhor.entrada)==null) return escala;
+      var iv=/^(\d{1,2}:\d{2})\s*[àa]s\s*(\d{1,2}:\d{2})$/i.exec(String(melhor.intervalo||'').trim()), e=escala||{};
       return { e1:melhor.entrada, s1:iv?iv[1]:(e.s1||''), e2:iv?iv[2]:(e.e2||''), s2:melhor.saida||e.s2||'' };
     }
 
