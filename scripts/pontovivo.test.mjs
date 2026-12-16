@@ -7,6 +7,40 @@ const { pvMin, pvCpf, pvEscalaPorColab, pvFolga, pvStatus, pvMontarPainel } = ca
 const PREV = { e1: '08:00', s1: '12:00', e2: '13:00', s2: '17:00' };
 const ter = '2026-12-01'; // terça-feira
 
+test('horário cadastrado com data de início manda sobre a escala do iPonto, de segunda a sexta', () => {
+  const antiga = { e1: '07:30', s1: '12:00', e2: '13:12', s2: '17:30' };
+  const qua = '2026-12-16';
+  const ana = (horarios) => ({ nome: 'Ana', cpf: '11111111111', jornada: 'SEG-SEX', horarios });
+  const base = { vigencia_inicio: '2000-01-01', jornada: 'SEG-SEX', entrada: '07:30', saida: '17:30', intervalo: null };
+  const nova = { vigencia_inicio: qua, jornada: 'SEG-SEX', entrada: '08:06', saida: '17:30', intervalo: '12:30 às 13:30' };
+  const linha = (iso, horarios, batidas, agoraMin = 600) => pvMontarPainel({
+    iso, ehHoje: true, agoraMin, colabs: [ana(horarios)],
+    batidas: batidas.map((hora) => ({ cpf: '11111111111', hora })),
+    escalas: { ANA: { 2: antiga, 3: antiga } },
+  }).linhas[0];
+
+  assert.equal(linha(qua, [base], ['08:02']).status, 'atrasado');
+  assert.equal(linha(qua, [nova, base], ['08:02']).status, 'presente');
+  assert.deepEqual(linha(qua, [base, nova], ['08:02']).previsto, { e1: '08:06', s1: '12:30', e2: '13:30', s2: '17:30' });
+  assert.equal(linha(qua, [base, nova], ['08:17']).atrasoMin, 11);
+  // ainda não chegou, mas ainda não deu a hora nova: não é ausente (não dispara pergunta)
+  assert.equal(linha(qua, [base, nova], [], 8 * 60).status, 'aguardando');
+  // antes da data de início vale a escala do iPonto
+  assert.equal(linha('2026-12-15', [base, nova], ['08:02']).previsto.e1, '07:30');
+  // intervalo em texto livre mantém o da escala
+  assert.equal(linha(qua, [base, { ...nova, intervalo: '15 minutos' }], ['08:02']).previsto.e2, '13:12');
+  // mudança só de dias, sem horário: segue a escala
+  assert.equal(linha(qua, [base, { ...nova, entrada: null, saida: null, intervalo: null }], ['08:02']).previsto.e1, '07:30');
+});
+
+test('horário cadastrado não muda o sábado', () => {
+  const sabado = { e1: '07:00', s1: '', e2: '', s2: '11:00' };
+  const c = { nome: 'Ana', cpf: '11111111111', jornada: 'SEG-SAB',
+    horarios: [{ vigencia_inicio: '2026-12-16', jornada: 'SEG-SAB', entrada: '08:06', saida: '17:30' }] };
+  const p = pvMontarPainel({ iso: '2026-12-19', ehHoje: false, colabs: [c], batidas: [], escalas: { ANA: { 6: sabado } } });
+  assert.deepEqual(p.linhas[0].previsto, sabado);
+});
+
 test('pvMin / pvCpf', () => {
   assert.equal(pvMin('08:05'), 485);
   assert.equal(pvMin('00:00'), null);
