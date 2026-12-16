@@ -880,11 +880,32 @@
       // Campo desconhecido/vazio (ex.: dados do aparelho) vira linha em branco para preencher à mão.
       return String(texto||'').replace(/\{\{\s*(\w+)\s*\}\}/g,(m,k)=> (v[k]!=null && String(v[k]).trim()) ? String(v[k]) : LINHA_BRANCO);
     }
+    // Mostra o documento por cima do app, num iframe. Numa aba aberta por window.open a caixa de
+    // impressão trava também a aba do RH (mesma thread) e o "Salvar" para de responder.
+    function abrirDocumentoImpressao(html){
+      document.getElementById('rh-doc-impressao')?.remove();
+      const el = document.createElement('div');
+      el.id = 'rh-doc-impressao';
+      el.style.cssText = 'position:fixed;inset:0;z-index:100000;background:rgba(0,0,0,.55);display:flex;flex-direction:column;align-items:center;padding:12px';
+      const barra = document.createElement('div');
+      barra.style.cssText = 'width:100%;max-width:860px;display:flex;justify-content:flex-end;margin-bottom:8px';
+      const fechar = document.createElement('button');
+      fechar.type = 'button';
+      fechar.textContent = '✕ Fechar';
+      fechar.style.cssText = 'padding:9px 16px;border-radius:8px;border:none;background:#fff;color:#111;font-weight:700;cursor:pointer';
+      fechar.onclick = () => el.remove();
+      barra.appendChild(fechar);
+      const fr = document.createElement('iframe');
+      fr.title = 'Documento para impressão';
+      fr.style.cssText = 'width:100%;max-width:860px;flex:1;border:none;border-radius:8px;background:#fff';
+      fr.srcdoc = html;
+      el.appendChild(barra); el.appendChild(fr);
+      document.body.appendChild(el);
+      return true;
+    }
     function imprimirTermoHTML(titulo, texto){
       const esc = s => String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
-      const w = window.open('', '_blank');
-      if(!w){ toast('Permita pop-ups para gerar o documento.','error'); return false; }
-      w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${esc(titulo)}</title>
+      return abrirDocumentoImpressao(`<!doctype html><html><head><meta charset="utf-8"><title>${esc(titulo)}</title>
         <style>body{font-family:Arial,sans-serif;max-width:760px;margin:32px auto;line-height:1.6;font-size:14px;color:#111}
         h1{font-size:18px;text-align:center;text-transform:uppercase}pre{white-space:pre-wrap;font-family:inherit}
         .ass{margin-top:60px;display:flex;gap:40px}.ass div{flex:1;border-top:1px solid #000;text-align:center;padding-top:4px;font-size:12px}
@@ -892,26 +913,20 @@
         <button class="no-print" onclick="window.print()">🖨️ Imprimir</button>
         <h1>${esc(titulo)}</h1><pre>${esc(texto)}</pre>
         <div class="ass"><div>Colaborador</div><div>Empresa</div></div></body></html>`);
-      w.document.close();
-      return true;
     }
 
     // Vários termos em um só documento para imprimir (um por página). itens: [{nome, texto}]
     function imprimirTermosLote(titulo, itens){
       const esc = s => String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
-      const w = window.open('', '_blank');
-      if(!w){ toast('Permita pop-ups para gerar o documento.','error'); return false; }
       const paginas = (itens||[]).map(it=>`<section><h1>${esc(titulo)}</h1><pre>${esc(it.texto)}</pre>
         <div class="ass"><div>${esc(it.nome||'Colaborador')}</div><div>Empresa</div></div></section>`).join('');
-      w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${esc(titulo)}</title>
+      return abrirDocumentoImpressao(`<!doctype html><html><head><meta charset="utf-8"><title>${esc(titulo)}</title>
         <style>body{font-family:Arial,sans-serif;max-width:760px;margin:32px auto;line-height:1.6;font-size:14px;color:#111}
         h1{font-size:18px;text-align:center;text-transform:uppercase}pre{white-space:pre-wrap;font-family:inherit}
         section{page-break-after:always;margin-bottom:40px}section:last-child{page-break-after:auto}
         .ass{margin-top:60px;display:flex;gap:40px}.ass div{flex:1;border-top:1px solid #000;text-align:center;padding-top:4px;font-size:12px}
         @media print{.no-print{display:none}}</style></head><body>
         <button class="no-print" onclick="window.print()">🖨️ Imprimir ${(itens||[]).length} termos</button>${paginas}</body></html>`);
-      w.document.close();
-      return true;
     }
 
     function parseDDMMYYYY(str){
@@ -3354,7 +3369,8 @@
         const abrirNovo = () => { setForm(FORM_VAZIO); setEditando({novo:true}); setStatus(null); setAbaEditar('dados'); setHistoricoAtestados([]); setHistoricoFerias([]); setHistoricoSalario([]); setHistoricoAdiantamentos([]); setHistoricoAdiantamentosFixos([]); setHistoricoGratificacoes([]); setHistoricoExames([]); setTermosExtras({}); setTermosValores({}); setHistoricoTermos([]); };
         const abrirEdicao = c => {
           const horRows = horRef.current[c.id]||[]; const horUlt = horRows[horRows.length-1]||null;
-          setTermoHorChave('');
+          let termoFeito = ''; try { termoFeito = sessionStorage.getItem('rh_termo_hor:'+c.id)||''; } catch(e){}
+          setTermoHorChave(termoFeito);
           setForm({
             nome:c.nome||'', funcao:c.funcao||'', setor:c.setor||'', cpf:c.cpf||'', rg:c.rg||'', endereco:c.endereco||'',
             telefone:c.telefone||'', chavePix:c.chave_pix||'', email:c.email||'',
@@ -3446,7 +3462,11 @@
           const t = termosGlobais.find(x=>/mudan[cç]a de hor[aá]rio/i.test(x.nome||'') && /\{\{\s*horario_novo\s*\}\}/.test(x.modelo_texto||''));
           const modelo = (t && t.modelo_texto) || HOR_TERMO_PADRAO;
           const abriu = imprimirTermoHTML('Termo de Mudança de Horário', preencherTermo(modelo, form, empresaId, funcoesCat.find(f=>f.nome===form.funcao)?.atribuicoes, horCamposTermo(hc.antes, hc.depois, hc.vig)));
-          if(abriu) setTermoHorChave(hc.chave);
+          if(abriu){
+            setTermoHorChave(hc.chave);
+            // Sobrevive a recarregar a página: o termo desta mesma mudança não precisa ser gerado de novo.
+            try { sessionStorage.setItem('rh_termo_hor:'+editando.id, hc.chave); } catch(e){}
+          }
         };
         const reimprimirTermoHorario = () => {
           const r = hc.rows, u = r[r.length-1], a = r[r.length-2];
@@ -3979,6 +3999,7 @@
               <button onClick={()=>setEditando(null)} style={s.btnOutline}>Cancelar</button>
               {hc.mudou && termoHorChave!==hc.chave && <span style={{alignSelf:"center",fontSize:12,color:"#92400E",fontWeight:700}}>Gere o termo de mudança de horário para poder salvar.</span>}
             </div>
+            {status && status.ok===false && <div role="alert" style={{marginBottom:12,fontSize:13,fontWeight:700,color:"#B91C1C"}}>{status.msg}</div>}
 
             <div style={s.card}>
               <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",cursor:"pointer",userSelect:"none"}}
