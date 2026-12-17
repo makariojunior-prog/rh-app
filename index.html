@@ -6106,7 +6106,7 @@
         const [observacoesIA, setObservacoesIA]       = React.useState('');
         const [diasDuracao, setDiasDuracao]           = React.useState(7);
         const [orcamentoTotal, setOrcamentoTotal]     = React.useState('140,00');
-        const [otimizarPara, setOtimizarPara]         = React.useState('cliques');
+        const [otimizarPara, setOtimizarPara]         = React.useState('candidaturas');
         const [dataInicio, setDataInicio]             = React.useState(() => new Date().toISOString().slice(0,10));
         const [gerarFotoIA, setGerarFotoIA]           = React.useState(true);
 
@@ -7068,14 +7068,12 @@
             const b64Story = String(urlStory || '').replace(/^data:image\/\w+;base64,/, '');
 
             const dataIniIso = dataInicio ? new Date(dataInicio + 'T12:00:00').toISOString() : new Date().toISOString();
-            const nomePadrao = `[TRAFEGO] [FORMS] Vaga de Emprego — ${vaga.trim()} (${cfg.nome})`;
 
             const { data, error } = await _supa.functions.invoke('rh-campanha-ia', {
               body: {
                 acao: 'publicar',
                 empresa_id: empresaId,
                 conta_anuncio: contaAnuncio,
-                nome_campanha: nomePadrao,
                 vaga: vaga.trim(),
                 funcao_id: funcaoId || null,
                 divulgar_salario: divulgarSalario,
@@ -7104,7 +7102,7 @@
 
             if (data?.ok) {
               toast(`🚀 Campanha (Feed + Story) publicada na conta ${cfg.nome}!`, 'success');
-              onStatusMsg?.({ ok: true, msg: `✅ Campanha "${nomePadrao}" (Feed + Story) está NO AR na conta ${cfg.nome}!` });
+              onStatusMsg?.({ ok: true, msg: `✅ Campanha "${data.campanha?.nome_campanha || vaga.trim()}" (Feed + Story) está NO AR na conta ${cfg.nome}!${data.campanha?.erro_detalhe ? ' ' + data.campanha.erro_detalhe : ''}` });
               setMostrarCriador(false);
               setPreviaPronta(false);
               carregarTudo();
@@ -7349,15 +7347,18 @@
                     </div>
                   </div>
                   <div>
-                    <label style={s.label}>Otimizar anúncio para</label>
+                    <label style={s.label}>Objetivo do anúncio</label>
                     <select value={otimizarPara} onChange={e=>setOtimizarPara(e.target.value)} style={s.input}>
-                      <option value="cliques">Cliques no link (recomendado até o pixel ter histórico)</option>
-                      <option value="candidaturas">Candidaturas concluídas (pixel do site de vagas)</option>
+                      <option value="candidaturas">Leads: candidaturas pelo Pixel (padrão)</option>
+                      <option value="cliques">Tráfego: cliques no link</option>
                     </select>
                     <div style={{fontSize:10,color:C.muted,marginTop:3}}>
                       {otimizarPara === 'candidaturas'
                         ? 'A Meta busca quem tem mais chance de se candidatar. Precisa de volume: com orçamento baixo ou poucas candidaturas medidas, a entrega pode oscilar.'
                         : 'Entrega mais estável com orçamento baixo. A Meta busca quem mais clica, não necessariamente quem se candidata.'}
+                    </div>
+                    <div style={{fontSize:10,color:C.muted,marginTop:3}}>
+                      Anúncio em um raio de 10 km, só no Facebook e no Instagram.
                     </div>
                   </div>
                   <div>

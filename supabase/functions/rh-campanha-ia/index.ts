@@ -1,5 +1,9 @@
 // deno-lint-ignore-file no-explicit-any
 import { createClient } from 'jsr:@supabase/supabase-js@2'
+import {
+  PIXEL_VAGAS, htmlTemPixel, publicoVagas, objetivoVagas,
+  proximoNumero, nomeCampanha, nomeConjunto, nomeAnuncio,
+} from './regras.mjs'
 
 /**
  * Edge Function: rh-campanha-ia
@@ -56,8 +60,15 @@ const CONTAS_META: Record<'cantina' | 'lumar', {
   },
 }
 
-// Pixel "Formulário Vagas" (compartilhado com as duas contas de anúncios): recebe o evento Lead do site de vagas
-const PIXEL_VAGAS = '1379390730611008'
+// Confere se o site de vagas está com o Pixel; decide entre o objetivo Leads e Tráfego
+async function siteTemPixel(): Promise<boolean> {
+  try {
+    const r = await fetch('https://vagas.cantinaemcasa.com/', { signal: AbortSignal.timeout(6000) })
+    return r.ok && htmlTemPixel(await r.text())
+  } catch {
+    return false
+  }
+}
 
 // Token de escrita da Meta para a conta (mesma ordem em publicar e pausar)
 function resolverTokenMeta(contaKey: 'cantina' | 'lumar', credencialRef?: string | null): string {
@@ -567,10 +578,6 @@ Deno.serve(async (req: Request) => {
 
       const vaga            = String(b.vaga ?? '').trim()
       const dias_duracao    = Math.max(1, Math.min(90, Math.round(Number(b.dias_duracao) || 7)))
-      // 'candidaturas': a Meta otimiza pelo evento Lead do pixel (precisa de eventos para aprender);
-      // 'cliques': otimiza por cliques no link (padrão enquanto o pixel não tem histórico)
-      const otimizar_para   = b.otimizar_para === 'candidaturas' ? 'candidaturas' : 'cliques'
-      const objetivoMeta    = otimizar_para === 'candidaturas' ? 'OUTCOME_LEADS' : 'OUTCOME_TRAFFIC'
       const orcamento_total = Number(b.orcamento_total) || 0
       const urlCandidatura  = new URL('https://vagas.cantinaemcasa.com/')
       urlCandidatura.searchParams.set('e', contaKey)
@@ -588,10 +595,38 @@ Deno.serve(async (req: Request) => {
       }
       if (!imagem_feed_b64) return json({ error: 'A imagem do criativo de Feed não foi enviada.' }, 400)
 
-      // Convenção de nome exigida por rh_campanhas_recrutamento (~* '(vaga|emprego|recrut|curr[ií]culo|contrata|candidat)')
-      const nome_campanha = String(
-        b.nome_campanha || `[TRAFEGO] [FORMS] Vaga de Emprego — ${vaga}`
-      ).trim()
+      const temPixel = await siteTemPixel()
+      const { otimizar_para, objetivo: objetivoMeta, etiqueta, optimization_goal, promoted_object } =
+        objetivoVagas(temPixel, b.otimizar_para)
+
+      // Conta no Marketing: usada na numeração e em mkt_comandos / mkt_campanhas
+      const { data: mktConta } = await admin
+        .from('mkt_contas')
+        .select('id, credencial_ref, moeda')
+        .eq('plataforma', 'meta')
+        .eq('id_externo', contaCfg.conta_id_externo)
+        .maybeSingle()
+
+      // Nome: [número] [objetivo] título. O título mantém "Vaga de Emprego", que
+      // rh_campanhas_recrutamento usa para reconhecer campanhas de recrutamento.
+      const [doMarketing, doRh] = await Promise.all([
+        mktConta?.id
+          ? admin.from('mkt_campanhas').select('nome, origem').eq('conta_id', mktConta.id)
+          : Promise.resolve({ data: [], error: null }),
+        admin.from('rh_campanhas_criadas').select('nome_campanha').eq('conta_anuncio', contaKey),
+      ])
+      if (doMarketing.error || doRh.error) {
+        return json({ error: 'Não foi possível numerar a campanha. Tente publicar de novo.' }, 500)
+      }
+      const numeroCampanha = proximoNumero(
+        [
+          ...(doMarketing.data ?? []).map((c: any) => c.nome),
+          ...(doRh.data ?? []).map((c: any) => c.nome_campanha),
+        ],
+        (doMarketing.data ?? []).filter((c: any) => c.origem === 'app' && /vaga/i.test(c.nome ?? '')).length,
+      )
+      const nomeMarca = contaKey === 'lumar' ? 'Lumar Alimentos' : 'Cantina em Casa'
+      const nome_campanha = nomeCampanha(numeroCampanha, etiqueta, `Vaga de Emprego — ${vaga} (${nomeMarca})`)
 
       const agora = new Date()
       const dataInicio = b.data_inicio ? new Date(b.data_inicio) : agora
@@ -666,14 +701,7 @@ Deno.serve(async (req: Request) => {
         return json({ error: 'Falha ao registrar campanha no banco: ' + (insErr?.message ?? 'erro') }, 500)
       }
 
-      // 3. Localiza a conta em mkt_contas para vincular mkt_comandos e mkt_campanhas
-      const { data: mktConta } = await admin
-        .from('mkt_contas')
-        .select('id, credencial_ref, moeda')
-        .eq('plataforma', 'meta')
-        .eq('id_externo', contaCfg.conta_id_externo)
-        .maybeSingle()
-
+      // 3. Registra o comando na fila do Marketing
       const metaToken = resolverTokenMeta(contaKey, mktConta?.credencial_ref)
 
       const graphVersion = Deno.env.get('META_GRAPH_VERSION') || 'v23.0'
@@ -798,6 +826,9 @@ Deno.serve(async (req: Request) => {
         // Passo 4.1b: Upload da imagem de Story 9:16 (/adimages)
         let imageHashStory: string | null = null
         const avisos: string[] = []
+        if (!temPixel && b.otimizar_para !== 'cliques') {
+          avisos.push('Pixel não encontrado no site de vagas: campanha criada com objetivo de Tráfego.')
+        }
         if (imagem_story_b64) {
           try {
             const imgStoryRes = await postMeta('adimages', { bytes: imagem_story_b64 })
@@ -811,48 +842,31 @@ Deno.serve(async (req: Request) => {
           }
         }
 
-        // Passo 4.2: Criar a Campanha (/campaigns). Anúncio de vaga é categoria especial
-        // EMPLOYMENT na política da Meta; não há mais "tentar de novo sem a categoria" —
-        // isso arriscava restrição da conta de anúncios inteira.
+        // Passo 4.2: Criar a Campanha (/campaigns), sem categoria de anúncio especial (regra do RH).
+        // Com a categoria EMPLOYMENT a Meta não aceitaria o raio de 10 km.
         const campRes = await postMeta('campaigns', {
           name: nome_campanha,
           objective: objetivoMeta,
           status: 'PAUSED',
-          special_ad_categories: JSON.stringify(['EMPLOYMENT']),
-          special_ad_category_country: JSON.stringify(['BR']),
+          special_ad_categories: JSON.stringify([]),
           // Orçamento fica no conjunto; a Meta passou a exigir o campo explícito (inclusive na v23)
           is_adset_budget_sharing_enabled: 'false',
         })
         campaignId = String(campRes.id)
 
-        // Passo 4.3: Criar Conjunto de Anúncios (/adsets) cobrindo Feed e Stories em Goiânia e Região
+        // Passo 4.3: Criar Conjunto de Anúncios (/adsets): 10 km do local, Facebook e Instagram
         const lifetimeBudgetCents = String(Math.round(orcamento_total * 100))
-        const targeting = {
-          geo_locations: {
-            custom_locations: [
-              {
-                latitude: -16.6869,
-                longitude: -49.2648,
-                radius: 35,
-                distance_unit: 'kilometer',
-              },
-            ],
-          },
-        }
-
         const adsetRes = await postMeta('adsets', {
-          name: `Conjunto Feed + Story — ${vaga} (${dias_duracao}d)`,
+          name: nomeConjunto(1),
           campaign_id: campaignId,
           billing_event: 'IMPRESSIONS',
-          optimization_goal: otimizar_para === 'candidaturas' ? 'OFFSITE_CONVERSIONS' : 'LINK_CLICKS',
-          ...(otimizar_para === 'candidaturas'
-            ? { promoted_object: JSON.stringify({ pixel_id: PIXEL_VAGAS, custom_event_type: 'LEAD' }) }
-            : {}),
+          optimization_goal,
+          ...(promoted_object ? { promoted_object: JSON.stringify(promoted_object) } : {}),
           bid_strategy: 'LOWEST_COST_WITHOUT_CAP',
           lifetime_budget: lifetimeBudgetCents,
           start_time: dataInicio.toISOString(),
           end_time: dataFim.toISOString(),
-          targeting: JSON.stringify(targeting),
+          targeting: JSON.stringify(publicoVagas()),
           destination_type: 'WEBSITE',
           status: 'ACTIVE',
         })
@@ -879,14 +893,18 @@ Deno.serve(async (req: Request) => {
         }
 
         const creativeFeedRes = await postMeta('adcreatives', {
-          name: `Criativo Feed (1:1) — ${vaga}`,
+          name: nomeAnuncio(1, 'feed'),
           object_story_spec: JSON.stringify(objectStorySpecFeed),
           url_tags: utmTagsRecrutamento(contaKey, slugVaga, 'feed'),
         })
         const creativeId = String(creativeFeedRes.id)
 
+        // Pixel "Formulário Vagas" selecionado no anúncio, também quando o objetivo é Tráfego
+        const trackingSpecs = JSON.stringify([{ 'action.type': ['offsite_conversion'], fb_pixel: [PIXEL_VAGAS] }])
+
         const adFeedRes = await postMeta('ads', {
-          name: `Anúncio Feed — ${vaga}`,
+          name: nomeAnuncio(1, 'feed'),
+          tracking_specs: trackingSpecs,
           adset_id: adsetId,
           creative: JSON.stringify({ creative_id: creativeId }),
           status: 'ACTIVE',
@@ -913,14 +931,15 @@ Deno.serve(async (req: Request) => {
               },
             }
             const creativeStoryRes = await postMeta('adcreatives', {
-              name: `Criativo Story (9:16) — ${vaga}`,
+              name: nomeAnuncio(2, 'story'),
               object_story_spec: JSON.stringify(objectStorySpecStory),
               url_tags: utmTagsRecrutamento(contaKey, slugVaga, 'story'),
             })
             creativeStoryId = String(creativeStoryRes.id)
 
             const adStoryRes = await postMeta('ads', {
-              name: `Anúncio Story — ${vaga}`,
+              name: nomeAnuncio(2, 'story'),
+              tracking_specs: trackingSpecs,
               adset_id: adsetId,
               creative: JSON.stringify({ creative_id: creativeStoryId }),
               status: 'ACTIVE',

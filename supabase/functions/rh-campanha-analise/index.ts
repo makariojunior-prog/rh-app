@@ -128,7 +128,7 @@ function aplicarRegras(m: any): Achado[] {
       achados.push({
         codigo: 'gasto_abaixo', severidade: 'aviso', titulo: 'Gastando bem menos que o previsto',
         detalhe: `Gasto de R$ ${m.gasto} contra R$ ${m.gasto_esperado_ate_hoje} esperados até hoje (${Math.round(ritmo * 100)}%).`,
-        sugestao: 'Público muito restrito ou anúncio com pouca competitividade. Considere ampliar o raio de Goiânia ou revisar a arte.',
+        sugestao: 'Público muito restrito ou anúncio com pouca competitividade. Considere revisar a arte ou a verba (o raio é fixo em 10 km).',
       })
     } else if (ritmo > L.pacing_alto) {
       achados.push({
@@ -158,7 +158,7 @@ function aplicarRegras(m: any): Achado[] {
     achados.push({
       codigo: 'frequencia_alta', severidade: 'aviso', titulo: 'As mesmas pessoas estão vendo o anúncio demais',
       detalhe: `Cada pessoa viu o anúncio em média ${m.frequencia_media_diaria} vezes por dia.`,
-      sugestao: 'Público pequeno para o orçamento. Amplie o raio ou troque a arte para renovar o interesse.',
+      sugestao: 'Público pequeno para o orçamento. Troque a arte para renovar o interesse.',
     })
   }
 
