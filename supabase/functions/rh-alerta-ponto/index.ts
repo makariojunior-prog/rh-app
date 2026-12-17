@@ -27,6 +27,19 @@ async function todas(consulta: () => any) {
   }
 }
 
+// Escala prevista (registros_ponto das últimas 6 semanas) só muda quando um CSV novo é importado
+// no Banco de Ponto — não precisa ser relida a cada disparo do cron (a cada 5 min, 8h-23h). Cache em
+// memória do isolate (melhor esforço: some num cold start, mas evita a releitura na maioria dos ticks).
+const escalaCache: Record<string, { ts: number; registros: any[] }> = {}
+const ESCALA_CACHE_MS = 15 * 60 * 1000
+async function registrosComCache(db: any, emp: string, desde: string, dia: string) {
+  const cache = escalaCache[emp]
+  if (cache && Date.now() - cache.ts < ESCALA_CACHE_MS) return cache.registros
+  const registros = await todas(() => db.from('registros_ponto').select('colaborador_nome,data,previsto_e1,previsto_s1,previsto_e2,previsto_s2').eq('empresa_id', emp).gte('data', desde).lt('data', dia).order('id'))
+  escalaCache[emp] = { ts: Date.now(), registros }
+  return registros
+}
+
 /** { NOME: { dia: status } } de atestados e férias do dia (atestado prevalece). */
 function ausenciasDoDia(atestados: any[], ferias: any[], dia: string) {
   const mapa: Record<string, Record<string, string>> = {}
@@ -53,7 +66,7 @@ async function painelDoDia(db: any, instante: Date) {
     const [colabs, batidas, registros, atestados, ferias] = await Promise.all([
       todas(() => db.from('colaboradores').select('id,nome,telefone,setor,cpf,jornada,admissao,dispensado_ponto').eq('empresa_id', emp).eq('ativo', true).order('id')),
       todas(() => db.from('batidas_ponto').select('cpf,pis,hora').eq('empresa_id', emp).eq('data', iso).order('id')),
-      todas(() => db.from('registros_ponto').select('colaborador_nome,data,previsto_e1,previsto_s1,previsto_e2,previsto_s2').eq('empresa_id', emp).gte('data', desde).lt('data', iso).order('id')),
+      registrosComCache(db, emp, desde, iso),
       todas(() => db.from('atestados').select('colaborador_nome,periodo').eq('empresa_id', emp).lte('inicio', iso).gte('fim', iso).order('id')),
       todas(() => db.from('ferias').select('nome').eq('empresa_id', emp).not('status', 'in', '(cancelado,nao_gozado)').lte('gozo_inicio', iso).gte('gozo_fim', iso).order('id')),
     ])
