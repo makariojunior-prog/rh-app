@@ -7170,7 +7170,29 @@
             setAnalisandoId(null);
           }
         };
-        // Ajuste de campanha no ar: aumentar orçamento, estender dias, reativar pausada/encerrada
+        // ===== CAMPANHA-AJUSTE:INICIO =====
+        // Ajuste de campanha no ar: a pessoa informa quanto gastar DAQUI PRA FRENTE e por quantos dias
+        // A PARTIR DE AGORA (campo vazio = mantém o atual). O que já foi gasto não volta.
+        const numAjuste = (v) => {
+          const t = String(v || '').trim();
+          // "40.50" é quarenta e cinquenta, não quatro mil e cinquenta
+          if (/^\d+\.\d{1,2}$/.test(t)) return parseFloat(t);
+          return parseFloat(t.replace(/\./g, '').replace(',', '.')) || 0;
+        };
+        const preverAjuste = (e, gastar, dias, agoraMs) => {
+          const novoFim = dias > 0 ? new Date(agoraMs + dias * 86400000) : new Date(e.termina_em);
+          const diasRest = Math.max(0, (novoFim.getTime() - agoraMs) / 86400000);
+          const jaGasto = Math.max(0, Math.round((e.orcamento_total - e.orcamento_restante) * 100) / 100);
+          const restDepois = gastar > 0 ? gastar : e.orcamento_restante;
+          const minimo = Math.round(6 * diasRest * 100) / 100;
+          return {
+            novoFim, diasRest, jaGasto, restDepois, minimo,
+            novoTotal: Math.round((jaGasto + restDepois) * 100) / 100,
+            insuficiente: diasRest > 0 && restDepois < minimo,
+            porDia: diasRest > 0 ? restDepois / diasRest : 0
+          };
+        };
+        // ===== CAMPANHA-AJUSTE:FIM =====
         const abrirAjuste = async (camp) => {
           if (ajusteAbertoId === camp.id) { setAjusteAbertoId(null); return; }
           setAjusteAbertoId(camp.id);
@@ -7192,20 +7214,21 @@
             setAjusteCarregando(false);
           }
         };
-        const numAjuste = (v) => parseFloat(String(v || '0').replace(/\./g, '').replace(',', '.')) || 0;
         const aplicarAjuste = async (camp) => {
           const orc = numAjuste(ajusteOrc);
           const dias = Math.max(0, Math.round(Number(ajusteDias) || 0));
           const partes = [];
-          if (orc > 0) partes.push(`adicionar ${fmtBRL(orc)} ao orçamento`);
-          if (dias > 0) partes.push(`${ajusteEstado?.encerrada ? 'rodar' : 'estender'} por mais ${dias} dia(s)`);
+          if (orc > 0) partes.push(`gastar até ${fmtBRL(orc)} daqui pra frente`);
+          if (dias > 0) partes.push(`rodar por ${dias} dia(s) a partir de agora`);
           if (ajusteReativar) partes.push('reativar a campanha');
-          if (!partes.length) { onStatusMsg?.({ ok: false, msg: '⚠️ Informe orçamento ou dias a adicionar, ou marque para reativar.' }); return; }
-          if (!await confirmar(`Aplicar na Meta Ads agora: ${partes.join(', ')}?\n\nO gasto continua limitado ao novo orçamento total. A Meta aceita só uma alteração por campanha a cada 30 segundos.`, 'Ajustar Campanha')) return;
+          if (!partes.length) { onStatusMsg?.({ ok: false, msg: '⚠️ Informe o valor ou os dias, ou marque para reativar.' }); return; }
+          const prev = preverAjuste(ajusteEstado, orc, dias, Date.now());
+          if (!await confirmar(`Aplicar na Meta Ads agora: ${partes.join(', ')}?\n\nAinda poderá gastar até ${fmtBRL(prev.restDepois)}, até ${prev.novoFim.toLocaleString('pt-BR', {day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})}. A Meta aceita só uma alteração por campanha a cada 30 segundos.`, 'Ajustar Campanha')) return;
           setAjustando(true);
           try {
             const { data, error } = await _supa.functions.invoke('rh-campanha-ia', {
-              body: { acao: 'ajustar', id: camp.id, adicionar_orcamento: orc, adicionar_dias: dias, reativar: ajusteReativar }
+              // Ação nova de propósito: se a função ainda for a antiga, ela recusa em vez de ignorar os campos
+              body: { acao: 'redefinir', id: camp.id, gastar: orc, dias, reativar: ajusteReativar }
             });
             if (data?.error) throw new Error(data.error);
             if (error) throw new Error(error.message || 'Falha ao ajustar a campanha');
@@ -7944,24 +7967,7 @@
                                 const e = ajusteEstado;
                                 const orc = numAjuste(ajusteOrc);
                                 const dias = Math.max(0, Math.round(Number(ajusteDias) || 0));
-                                const agoraMs = Date.now();
-                                let prev = null;
-                                if (e) {
-                                  const fimBase = e.encerrada ? agoraMs : new Date(e.termina_em).getTime();
-                                  const novoFim = new Date(fimBase + dias * 86400000);
-                                  const diasRest = Math.max(0, (novoFim.getTime() - agoraMs) / 86400000);
-                                  const restDepois = e.orcamento_restante + orc;
-                                  const minimo = Math.round(6 * diasRest * 100) / 100;
-                                  prev = {
-                                    novoFim: dias > 0 ? novoFim : new Date(e.termina_em),
-                                    novoTotal: e.orcamento_total + orc,
-                                    restDepois,
-                                    diasRest,
-                                    minimo,
-                                    insuficiente: diasRest > 0 && restDepois < minimo,
-                                    porDia: diasRest > 0 ? restDepois / diasRest : 0
-                                  };
-                                }
+                                const prev = e ? preverAjuste(e, orc, dias, Date.now()) : null;
                                 const fmtDH = (d) => new Date(d).toLocaleString('pt-BR', {day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'});
                                 return (
                                   <div style={{paddingTop:12}}>
@@ -7972,6 +7978,7 @@
                                       <>
                                         <div style={{display:'flex',flexWrap:'wrap',gap:8,marginBottom:10,fontSize:12}}>
                                           <span style={{background:'#fff',border:`1px solid ${C.border}`,borderRadius:8,padding:'6px 10px'}}>Orçamento total: <strong>{fmtBRL(e.orcamento_total)}</strong></span>
+                                          <span style={{background:'#fff',border:`1px solid ${C.border}`,borderRadius:8,padding:'6px 10px'}}>Já gasto: <strong>{fmtBRL(prev.jaGasto)}</strong></span>
                                           <span style={{background:'#fff',border:`1px solid ${C.border}`,borderRadius:8,padding:'6px 10px'}}>Ainda disponível: <strong>{fmtBRL(e.orcamento_restante)}</strong></span>
                                           <span style={{background:'#fff',border:`1px solid ${C.border}`,borderRadius:8,padding:'6px 10px'}}>{e.encerrada ? 'Terminou em' : 'Termina em'}: <strong>{fmtDH(e.termina_em)}</strong></span>
                                           <span style={{background:e.encerrada || e.status_campanha !== 'ACTIVE' ? '#FEF3C7' : '#DCFCE7',borderRadius:8,padding:'6px 10px'}}>
@@ -7980,12 +7987,12 @@
                                         </div>
                                         <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(180px,1fr))',gap:10,marginBottom:10}}>
                                           <div>
-                                            <label style={s.label}>Adicionar ao orçamento (R$)</label>
-                                            <input type="text" value={ajusteOrc} onChange={ev=>setAjusteOrc(ev.target.value)} placeholder="Ex: 50,00" style={s.input}/>
+                                            <label style={s.label}>Quanto gastar daqui pra frente (R$)</label>
+                                            <input type="text" value={ajusteOrc} onChange={ev=>setAjusteOrc(ev.target.value)} placeholder={e.encerrada ? 'Ex: 40,00' : 'Vazio = o que ainda está disponível'} style={s.input}/>
                                           </div>
                                           <div>
-                                            <label style={s.label}>{e.encerrada ? 'Rodar por mais (dias, a partir de agora)' : 'Estender por mais (dias)'}</label>
-                                            <input type="number" min="0" max="90" value={ajusteDias} onChange={ev=>setAjusteDias(ev.target.value)} placeholder="Ex: 7" style={s.input}/>
+                                            <label style={s.label}>Rodar por quantos dias (a partir de agora)</label>
+                                            <input type="number" min="0" max="90" value={ajusteDias} onChange={ev=>setAjusteDias(ev.target.value)} placeholder={e.encerrada ? 'Ex: 1' : 'Vazio = mantém o término'} style={s.input}/>
                                           </div>
                                           <label style={{display:'flex',alignItems:'center',gap:6,fontSize:12,alignSelf:'end',paddingBottom:8,cursor:'pointer'}}>
                                             <input type="checkbox" checked={ajusteReativar} onChange={ev=>setAjusteReativar(ev.target.checked)}/>
@@ -7994,7 +8001,7 @@
                                         </div>
                                         {(orc > 0 || dias > 0) && prev && (
                                           <div style={{fontSize:12,background:prev.insuficiente ? '#FEE2E2' : '#DCFCE7',color:prev.insuficiente ? '#991B1B' : '#166534',borderRadius:8,padding:'8px 12px',marginBottom:10,lineHeight:1.5}}>
-                                            Novo total: <strong>{fmtBRL(prev.novoTotal)}</strong> · disponível: <strong>{fmtBRL(prev.restDepois)}</strong> · termina em <strong>{fmtDH(prev.novoFim)}</strong>
+                                            Vai gastar até <strong>{fmtBRL(prev.restDepois)}</strong> até <strong>{fmtDH(prev.novoFim)}</strong> · total da campanha: <strong>{fmtBRL(prev.novoTotal)}</strong>
                                             {prev.diasRest > 0 && <> · ≈ {fmtBRL(prev.porDia)}/dia</>}
                                             {prev.insuficiente && <div>⚠️ Para esse período o disponível precisa ser de pelo menos {fmtBRL(prev.minimo)} (R$ 6,00 por dia, exigência da Meta).</div>}
                                           </div>
@@ -8004,7 +8011,7 @@
                                             style={{...s.btn,padding:'7px 16px',fontSize:12,opacity:(ajustando || (prev && prev.insuficiente)) ? 0.6 : 1}}>
                                             {ajustando ? '⏳ Aplicando na Meta...' : '✅ Aplicar na Meta'}
                                           </button>
-                                          <span style={{fontSize:10,color:C.muted}}>O orçamento só pode aumentar. Para reduzir, pause a campanha.</span>
+                                          <span style={{fontSize:10,color:C.muted}}>Pode aumentar ou diminuir. O que já foi gasto não muda.</span>
                                         </div>
                                       </>
                                     )}

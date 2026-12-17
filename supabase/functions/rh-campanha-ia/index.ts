@@ -1126,7 +1126,7 @@ Deno.serve(async (req: Request) => {
     }
 
     // ── AÇÕES 5 e 6: ESTADO E AJUSTE DE UMA CAMPANHA NO AR (orçamento, duração, reativar) ──
-    if (acao === 'estado' || acao === 'ajustar') {
+    if (acao === 'estado' || acao === 'ajustar' || acao === 'redefinir') {
       const b = body as Record<string, any>
       const id = String(b.id ?? '')
       if (!id) return json({ error: 'Informe o ID da campanha.' }, 400)
@@ -1181,45 +1181,51 @@ Deno.serve(async (req: Request) => {
         }
         if (acao === 'estado') return json({ ok: true, estado: estadoMeta })
 
-        // ── ajustar ──
-        const adicionarOrcamento = Math.max(0, Number(b.adicionar_orcamento) || 0)
-        const adicionarDias = Math.max(0, Math.min(90, Math.round(Number(b.adicionar_dias) || 0)))
+        // ── redefinir: quanto gastar daqui pra frente e por quantos dias a partir de agora (aumenta ou diminui)
+        // ── ajustar: somar orçamento/dias (mantido para telas abertas antes da mudança) ──
+        const redefinir = acao === 'redefinir'
+        const gastar = redefinir ? Math.max(0, Math.round((Number(b.gastar) || 0) * 100) / 100) : 0
+        const adicionarOrcamento = redefinir ? 0 : Math.max(0, Number(b.adicionar_orcamento) || 0)
+        const dias = Math.max(0, Math.min(90, Math.round(Number(redefinir ? b.dias : b.adicionar_dias) || 0)))
+        const mudaValor = gastar > 0 || adicionarOrcamento > 0
         const reativar = Boolean(b.reativar)
-        if (adicionarOrcamento === 0 && adicionarDias === 0 && !reativar) {
-          return json({ error: 'Informe quanto orçamento ou quantos dias adicionar, ou marque para reativar.' }, 400)
+        if (!mudaValor && dias === 0 && !reativar) {
+          return json({ error: 'Informe o valor ou os dias, ou marque para reativar.' }, 400)
         }
-        if (encerrada && adicionarDias === 0) {
-          return json({ error: 'A campanha já terminou: informe quantos dias a mais ela deve rodar a partir de agora.' }, 400)
+        if (encerrada && dias === 0) {
+          return json({ error: 'A campanha já terminou: informe por quantos dias ela deve rodar a partir de agora.' }, 400)
         }
 
-        // Encerrada: os dias contam a partir de agora; no ar: a partir da data final atual
-        const novoFim = new Date((encerrada ? agora : fimAtual) + adicionarDias * 86400000)
+        // redefinir e campanha encerrada contam os dias a partir de agora; somar conta da data final atual
+        const novoFim = dias > 0 ? new Date((redefinir || encerrada ? agora : fimAtual) + dias * 86400000) : new Date(fimAtual)
         const diasRestantes = Math.max(0, (novoFim.getTime() - agora) / 86400000)
-        const restanteDepois = estadoMeta.orcamento_restante + adicionarOrcamento
+        const restanteDepois = gastar > 0 ? gastar : estadoMeta.orcamento_restante + adicionarOrcamento
+        const jaGasto = Math.max(0, estadoMeta.orcamento_total - estadoMeta.orcamento_restante)
+        const totalMeta = mudaValor ? Math.round((jaGasto + restanteDepois) * 100) / 100 : estadoMeta.orcamento_total
         const minimoRestante = Math.round(6 * diasRestantes * 100) / 100
         if (diasRestantes > 0 && restanteDepois < minimoRestante) {
-          const faltam = Math.ceil((minimoRestante - estadoMeta.orcamento_restante) * 100) / 100
           return json({
-            error: `Para ${Math.ceil(diasRestantes)} dia(s) restante(s) o orçamento restante precisa ser de pelo menos R$ ${minimoRestante.toFixed(2).replace('.', ',')} (R$ 6,00 por dia, exigência da Meta). Hoje restam R$ ${estadoMeta.orcamento_restante.toFixed(2).replace('.', ',')}; adicione pelo menos R$ ${faltam.toFixed(2).replace('.', ',')}.`,
+            error: `Para ${Math.ceil(diasRestantes)} dia(s) o valor a gastar precisa ser de pelo menos R$ ${minimoRestante.toFixed(2).replace('.', ',')} (R$ 6,00 por dia, exigência da Meta).`,
           }, 400)
         }
 
         // Uma única alteração no conjunto (a Meta barra alterações seguidas); a campanha é outro objeto
         const paramsConjunto: Record<string, string> = {}
-        if (adicionarOrcamento > 0) paramsConjunto.lifetime_budget = String(Math.round((estadoMeta.orcamento_total + adicionarOrcamento) * 100))
-        if (adicionarDias > 0) paramsConjunto.end_time = novoFim.toISOString()
+        if (mudaValor) paramsConjunto.lifetime_budget = String(Math.round(totalMeta * 100))
+        if (dias > 0) paramsConjunto.end_time = novoFim.toISOString()
         if (reativar) paramsConjunto.status = 'ACTIVE'
         if (Object.keys(paramsConjunto).length) await chamarMeta(camp.meta_adset_id, paramsConjunto)
         if (reativar) await chamarMeta(camp.meta_campaign_id, { status: 'ACTIVE' })
 
-        const novoOrcamento = Number(camp.orcamento_total) + adicionarOrcamento
-        const fimFinal = adicionarDias > 0 ? novoFim : new Date(fimAtual)
+        const novoOrcamento = !mudaValor ? Number(camp.orcamento_total) : redefinir ? totalMeta : Number(camp.orcamento_total) + adicionarOrcamento
+        const fimFinal = novoFim
         const diasTotais = Math.max(1, Math.ceil((fimFinal.getTime() - new Date(camp.data_inicio).getTime()) / 86400000))
         const { data: campAtualizada } = await admin.from('rh_campanhas_criadas').update({
           orcamento_total: novoOrcamento,
           data_fim: fimFinal.toISOString(),
           dias_duracao: diasTotais,
-          status: 'ativa',
+          // Sem reativar, uma campanha pausada continua pausada
+          status: reativar ? 'ativa' : camp.status,
           erro_detalhe: null,
           atualizado_em: new Date().toISOString(),
         }).eq('id', id).select('*').single()
@@ -1240,7 +1246,7 @@ Deno.serve(async (req: Request) => {
             entidade_tipo: 'campanha',
             entidade_id_externo: camp.meta_campaign_id,
             antes: { orcamento_total: Number(camp.orcamento_total), data_fim: camp.data_fim, encerrada },
-            depois: { orcamento_total: novoOrcamento, data_fim: fimFinal.toISOString(), adicionar_orcamento: adicionarOrcamento, adicionar_dias: adicionarDias, reativar },
+            depois: { orcamento_total: novoOrcamento, data_fim: fimFinal.toISOString(), ...(redefinir ? { gastar, dias } : { adicionar_orcamento: adicionarOrcamento, adicionar_dias: dias }), reativar },
             origem: 'app',
           })
         }
