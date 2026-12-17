@@ -1058,6 +1058,7 @@
       if (records.length === 0) return { count: 0 };
       const { error } = await _supa.from('registros_ponto').upsert(records, { onConflict: 'id' });
       if (error) throw error;
+      if (typeof _pvEscalaCache !== 'undefined') delete _pvEscalaCache[empresaId]; // novo CSV: escala pode ter mudado
       return { count: records.length };
     }
 
@@ -11645,18 +11646,31 @@
         };
       }
 
+      // Escala prevista (registros_ponto dos últimos 42 dias) só muda quando um CSV novo é
+      // importado (upsertRegistrosPonto invalida); evita reler as 6 semanas inteiras a cada poll
+      // de 120s do 📡 Hoje/Dashboard. "Hoje" (batidas, agentes, atestados, férias) segue sempre fresco.
+      const _pvEscalaCache = {};
+      const PV_ESCALA_TTL_MS = 10 * 60000;
+
       // Dados do ponto de um dia (usado pelo 📡 Hoje e pelo card de Ausências do Dashboard).
       async function carregarPontoDoDia(empresaId, dia) {
         const d0 = new Date(dia + 'T12:00:00'); d0.setDate(d0.getDate() - 42);
         const desde = toISO(d0);
-        const registros = [];
-        for (let from = 0; ; from += 1000) { // escala prevista: últimas 6 semanas do CSV do iPonto
-          const { data, error } = await _supa.from('registros_ponto')
-            .select('colaborador_nome,data,previsto_e1,previsto_s1,previsto_e2,previsto_s2')
-            .eq('empresa_id', empresaId).gte('data', desde).lt('data', dia).order('id').range(from, from + 999);
-          if (error) throw error;
-          registros.push(...(data || []));
-          if (!data || data.length < 1000) break;
+        const cache = _pvEscalaCache[empresaId];
+        let registros;
+        if (cache && cache.dia === dia && Date.now() - cache.ts < PV_ESCALA_TTL_MS) {
+          registros = cache.registros;
+        } else {
+          registros = [];
+          for (let from = 0; ; from += 1000) { // escala prevista: últimas 6 semanas do CSV do iPonto
+            const { data, error } = await _supa.from('registros_ponto')
+              .select('colaborador_nome,data,previsto_e1,previsto_s1,previsto_e2,previsto_s2')
+              .eq('empresa_id', empresaId).gte('data', desde).lt('data', dia).order('id').range(from, from + 999);
+            if (error) throw error;
+            registros.push(...(data || []));
+            if (!data || data.length < 1000) break;
+          }
+          _pvEscalaCache[empresaId] = { ts: Date.now(), dia, registros };
         }
         const [bat, ag, mapaAt, mapaFe] = await Promise.all([
           _supa.from('batidas_ponto').select('cpf,pis,hora,data_hora').eq('empresa_id', empresaId).eq('data', dia).order('data_hora'),
