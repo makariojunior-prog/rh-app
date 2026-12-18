@@ -4335,6 +4335,7 @@
           {k:'compras',      l:'🛍️ Compras'},
           {k:'exames',       l:'🩺 Exames'},
           {k:'normas',       l:'📕 Normas & NRs'},
+          {k:'treinamentos', l:'🎓 Treinamentos'},
           {k:'recrutamento', l:'🧑‍💼 Recrutamento'},
           {k:'orcamento',    l:'📊 Orçamento Folha'},
           {k:'relatorios',   l:'📈 Relatórios'},
@@ -9936,6 +9937,163 @@
       }
 
       // ============================================================
+      // MÓDULO TREINAMENTOS — material de treinamento da empresa (PDF/imagem).
+      // Reaproveita documentos_legais_empresa (categoria 'Treinamento') e o bucket privado
+      // 'rh-documentos' (<empresa_id>/treinamentos/...), sem mudança no banco.
+      // ============================================================
+      // ===== TREINAMENTOS:INICIO =====
+      const CATEGORIA_TREINAMENTO = 'Treinamento';
+      const LIMITE_TREINAMENTO = 50 * 1024 * 1024;
+      // Devolve a mensagem de erro do arquivo, ou null se pode enviar.
+      function erroArquivoTreinamento(file){
+        if(!file) return 'Selecione um arquivo.';
+        const tipo = String(file.type||'').toLowerCase();
+        const nome = String(file.name||'').toLowerCase();
+        if(tipo.startsWith('video/') || /\.(mp4|mov|avi|mkv|webm|wmv|m4v|3gp)$/.test(nome))
+          return 'Vídeos ficam fora do sistema: guarde no Drive e cole o link nas observações.';
+        if(/\.(docx?|pptx?|xlsx?|odt|odp)$/.test(nome))
+          return 'Salve o arquivo como PDF antes de enviar (no Word ou PowerPoint: Salvar como > PDF).';
+        if(!(tipo==='application/pdf' || tipo.startsWith('image/') || /\.(pdf|jpe?g|png|webp|heic|heif)$/.test(nome)))
+          return 'Envie apenas PDF ou imagem.';
+        if(file.size > LIMITE_TREINAMENTO) return 'Arquivo acima de 50 MB. Reduza o tamanho antes de enviar.';
+        return null;
+      }
+      // Primeiro link http(s) das observações (ex.: vídeo guardado no Drive).
+      function linkDasObservacoes(texto){
+        const m = String(texto||'').match(/https?:\/\/[^\s<>"']+/i);
+        return m ? m[0].replace(/[.,;:)\]]+$/,'') : null;
+      }
+      // ===== TREINAMENTOS:FIM =====
+
+      function TreinamentosPage({ empresaId }) {
+        const VAZIO_TREINAMENTO = {titulo:'', validade:'', observacoes:''};
+        const [lista, setLista] = React.useState([]);
+        const [loading, setLoading] = React.useState(true);
+        const [erro, setErro] = React.useState(null);
+        const [subindo, setSubindo] = React.useState(false);
+        const [form, setForm] = React.useState(VAZIO_TREINAMENTO);
+        const [arquivo, setArquivo] = React.useState(null);
+        const [aberto, setAberto] = React.useState(false);
+        const btnMini = {...s.btnOutline,padding:'3px 10px',fontSize:11};
+
+        const carregar = async () => {
+          if(!empresaId) return;
+          setLoading(true);
+          const {data,error} = await _supa.from('documentos_legais_empresa').select('*').eq('empresa_id',empresaId).eq('categoria',CATEGORIA_TREINAMENTO).order('created_at',{ascending:false});
+          setErro(error?error.message:null);
+          setLista(data||[]);
+          setLoading(false);
+        };
+        React.useEffect(()=>{ carregar(); },[empresaId]);
+
+        const escolher = (e) => {
+          const file = e.target.files[0]||null;
+          const problema = file && erroArquivoTreinamento(file);
+          if(problema){ toast(problema,'error'); e.target.value=''; setArquivo(null); return; }
+          setArquivo(file);
+        };
+        const enviar = async () => {
+          if(!form.titulo.trim()){ toast('Dê um título ao treinamento.','error'); return; }
+          const problema = erroArquivoTreinamento(arquivo);
+          if(problema){ toast(problema,'error'); return; }
+          setSubindo(true);
+          const path = `${empresaId}/treinamentos/${Date.now()}_${nomeArquivoSeguro(arquivo.name)}`;
+          const err = await enviarArquivoRH(path, arquivo);
+          if(err){ setSubindo(false); toast('Erro ao enviar: '+err.message,'error'); return; }
+          const {data:{session}} = await _supa.auth.getSession();
+          const {error} = await _supa.from('documentos_legais_empresa').insert({
+            empresa_id:empresaId, categoria:CATEGORIA_TREINAMENTO, titulo:form.titulo.trim(),
+            arquivo_path:path, arquivo_nome:arquivo.name, validade:form.validade||null,
+            observacoes:form.observacoes.trim()||null, created_by: session?.user?.email||null,
+          });
+          setSubindo(false);
+          if(error){ await removerArquivoRH(path); toast('Erro ao registrar: '+error.message,'error'); return; }
+          toast('Treinamento salvo.');
+          setForm(VAZIO_TREINAMENTO); setArquivo(null); setAberto(false);
+          carregar();
+        };
+        const remover = async (d) => {
+          if(!await confirmar(`Remover "${d.titulo}"?`,'Remover treinamento')) return;
+          const {error} = await _supa.from('documentos_legais_empresa').delete().eq('id',d.id);
+          if(error){ toast('Erro ao remover: '+error.message,'error'); return; }
+          await removerArquivoRH(d.arquivo_path); carregar();
+        };
+
+        const hoje = new Date().toISOString().slice(0,10);
+
+        return (
+          <div>
+            <div style={{marginBottom:16}}>
+              <div style={{fontSize:20,fontWeight:800,color:C.pri}}>🎓 Treinamentos</div>
+              <div style={{fontSize:13,color:C.muted}}>Material de treinamento da empresa em um só lugar.</div>
+            </div>
+            <div style={{...s.infoBox,marginBottom:14}}>
+              Envie <strong>PDF ou imagem</strong>, de até <strong>50 MB</strong> por arquivo (Word e PowerPoint: salve como PDF).
+              <strong> Vídeos ficam fora do sistema:</strong> guarde no Drive e cole o link nas observações.
+            </div>
+            <div style={{...s.card, marginBottom:16}}>
+              <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:12,flexWrap:'wrap',gap:8}}>
+                <div style={{fontWeight:700,color:C.pri,fontSize:13,textTransform:'uppercase',letterSpacing:'0.05em'}}>📁 Treinamentos salvos</div>
+                <button type="button" style={btnMini} onClick={()=>{ setAberto(a=>!a); setArquivo(null); }}>{aberto?'Fechar':'➕ Novo treinamento'}</button>
+              </div>
+              {erro && <div style={{padding:'8px 12px',borderRadius:6,background:'#FEE2E2',color:'#991B1B',fontSize:12,marginBottom:10}}>❌ Não foi possível carregar: {erro}</div>}
+              {aberto && (
+                <div style={{padding:12,borderRadius:8,border:'1px dashed '+C.border,marginBottom:12}}>
+                  <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(220px,1fr))',gap:10,marginBottom:10}}>
+                    <div>
+                      <label style={s.label}>Título *</label>
+                      <input type="text" value={form.titulo} onChange={e=>setForm(p=>({...p,titulo:e.target.value}))} placeholder="Ex: Câmara fria" style={s.inputSm}/>
+                    </div>
+                    <div>
+                      <label style={s.label}>Refazer até (opcional)</label>
+                      <input type="date" value={form.validade} onChange={e=>setForm(p=>({...p,validade:e.target.value}))} style={s.inputSm}/>
+                    </div>
+                  </div>
+                  <div style={{marginBottom:10}}>
+                    <label style={s.label}>Observações ou link do vídeo (opcional)</label>
+                    <input type="text" value={form.observacoes} onChange={e=>setForm(p=>({...p,observacoes:e.target.value}))} style={s.inputSm}/>
+                  </div>
+                  <div style={{display:'flex',gap:10,alignItems:'center',flexWrap:'wrap'}}>
+                    <input type="file" accept="application/pdf,image/*" onChange={escolher} style={{fontSize:12}}/>
+                    <button type="button" style={s.btn} disabled={subindo} onClick={enviar}>{subindo?'Enviando...':'💾 Salvar'}</button>
+                  </div>
+                </div>
+              )}
+              {loading ? <div style={{color:C.muted,fontSize:12}}>Carregando...</div> : lista.length===0 ? (
+                !erro && <div style={{color:C.muted,fontSize:13}}>Nenhum treinamento cadastrado ainda. Use "➕ Novo treinamento".</div>
+              ) : (
+                <div style={{display:'flex',flexDirection:'column',gap:6}}>
+                  {lista.map(d=>{
+                    const link = linkDasObservacoes(d.observacoes);
+                    const vencido = !!d.validade && d.validade < hoje;
+                    return (
+                      <div key={d.id} style={{padding:'8px 12px',borderRadius:7,background:'var(--c-subtle)',border:'1px solid '+C.border,display:'flex',justifyContent:'space-between',alignItems:'center',gap:8,flexWrap:'wrap'}}>
+                        <div style={{minWidth:0,wordBreak:'break-word'}}>
+                          <div style={{fontSize:13,fontWeight:600,color:C.pri}}>🎓 {d.titulo}</div>
+                          <div style={{fontSize:11,color:C.muted,marginTop:2}}>
+                            {d.validade && <span style={{color:vencido?C.danger:C.muted,fontWeight:vencido?700:400,marginRight:8}}>
+                              {vencido?'⚠️ Refazer desde ':'Refazer até '}{fmtDate(d.validade)}
+                            </span>}
+                            {d.observacoes}
+                          </div>
+                        </div>
+                        <div style={{display:'flex',gap:6,flexShrink:0}}>
+                          {link && <a href={link} target="_blank" rel="noopener noreferrer" style={{...btnMini,textDecoration:'none'}}>▶️ Link</a>}
+                          <button type="button" style={{...btnMini,color:'#166534'}} onClick={()=>abrirArquivoRH(d.arquivo_path)}>📎 Abrir</button>
+                          <button type="button" aria-label="Remover" style={{...btnMini,color:'#991B1B'}} onClick={()=>remover(d)}>✕</button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+              <div style={{fontSize:11,color:C.muted,marginTop:8}}>🔒 Arquivos privados, visíveis apenas para quem tem acesso ao RH.</div>
+            </div>
+          </div>
+        );
+      }
+
+      // ============================================================
       // MÓDULO NORMAS & NRs — biblioteca de normas regulamentadoras e
       // demais obrigações legais, com leitura por parágrafo e destaques
       // colaborativos. Independente de Exames (usa suas próprias tabelas
@@ -9961,7 +10119,7 @@
         const carregar = async () => {
           if(!empresaId) return;
           setLoading(true);
-          const {data,error} = await _supa.from('documentos_legais_empresa').select('*').eq('empresa_id',empresaId).order('categoria').order('created_at',{ascending:false});
+          const {data,error} = await _supa.from('documentos_legais_empresa').select('*').eq('empresa_id',empresaId).neq('categoria',CATEGORIA_TREINAMENTO).order('categoria').order('created_at',{ascending:false});
           setErro(error?error.message:null);
           setLista(data||[]);
           setLoading(false);
@@ -17305,7 +17463,7 @@
 
       const isAdmin = perfil?.role === 'admin';
       const paginasPermitidas = isAdmin
-        ? ['dashboard','colaboradores','vt','folha','ferias','atestados','ponto','adiantamentos','compras','exames','normas','funcoes','recrutamento','relatorios','orcamento','termos','acessos','ajuda','config','comissoes','ouvidoria']
+        ? ['dashboard','colaboradores','vt','folha','ferias','atestados','ponto','adiantamentos','compras','exames','normas','treinamentos','funcoes','recrutamento','relatorios','orcamento','termos','acessos','ajuda','config','comissoes','ouvidoria']
         : [...(perfil?.paginas||['dashboard']),'ajuda'];
       paginasPermitidas.push('chamados'); // chamados entre áreas: todo usuário do RH abre e acompanha
 
@@ -17322,6 +17480,7 @@
         {k:'compras',l:'🛍️ Compras'},
         {k:'exames',l:'🩺 Exames'},
         {k:'normas',l:'📕 Normas & NRs'},
+        {k:'treinamentos',l:'🎓 Treinamentos'},
         {k:'recrutamento',l:'🧑‍💼 Recrutamento'},
         {k:'relatorios',l:'📈 Relatórios'},
         {k:'ponto',l:'📋 Banco de Ponto'},
@@ -17385,6 +17544,7 @@
               {page==="compras"&&<ComprasPage colabAPI={colabAPI} empresaId={empresaId}/>}
               {page==="exames"&&<ExamesPage colabAPI={colabAPI} empresaId={empresaId}/>}
               {page==="normas"&&<NormasPage empresaId={empresaId}/>}
+              {page==="treinamentos"&&<TreinamentosPage empresaId={empresaId}/>}
               {page==="funcoes"&&<FuncoesPage colabAPI={colabAPI} empresaId={empresaId}/>}
               {page==="recrutamento"&&<RecrutamentoPage empresaId={empresaId}/>}
               {page==="relatorios"&&<RelatoriosPage colabAPI={colabAPI} empresaId={empresaId}/>}
