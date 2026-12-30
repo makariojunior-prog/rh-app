@@ -16254,6 +16254,7 @@
       const [gestorDe,setGestorDe]=useState({});
       const [chamados,setChamados]=useState([]);
       const [producao,setProducao]=useState([]);
+      const [producaoTodos,setProducaoTodos]=useState([]);
       const [carregando,setCarregando]=useState(true);
       const [erro,setErro]=useState(null);
       const [busca,setBusca]=useState('');
@@ -16271,6 +16272,7 @@
           ]);
           if(pn.error) throw pn.error; if(ls.error) throw ls.error;
           setMeuId(u?.user?.id||''); setGestor(!!pn.data?.gestor); setSupervisor(!!sp.data); setChamados(ls.data||[]); setProducao(pr.error?[]:(pr.data||[]));
+          if(sp.data){ const pt=await _supa.rpc('chamados_todos_producao'); setProducaoTodos(pt.error?[]:(pt.data||[])); } else setProducaoTodos([]);
           const areas=[...new Set((ls.data||[]).map(c=>c.area))];
           const flags=await Promise.all(areas.map(a=>_supa.rpc('chamado_e_gestor',{p_area:a}).then(r=>[a,!!r.data])));
           setGestorDe(Object.fromEntries(flags));
@@ -16283,8 +16285,9 @@
       const temTratar=gestor||paraTratar.length>0;
       const mostraAbas=temTratar||supervisor;
       const abaEf=supervisor&&(!aba||aba==='todos')?'todos':temTratar?(aba&&aba!=='todos'?aba:'tratar'):'meus';
+      const linhaProd=p=>({id:'p:'+p.id,numero:chNum(p.numero,'producao'),area:'producao',titulo:p.titulo,prioridade:p.prioridade,status:p.status,prazo:p.prazo,responsavel:p.responsavel_nome,pessoa:p.aberto_por_nome||null,criado:p.created_at,resolvido_em:p.resolvido_em,producao:p});
       const linha=c=>({id:c.id,numero:chNum(c.numero),area:c.area,titulo:c.titulo,prioridade:c.prioridade,status:c.status,prazo:c.prazo,responsavel:c.responsavel_nome,pessoa:c.aberto_por_nome,criado:c.created_at,resolvido_em:c.resolvido_em});
-      const base=abaEf==='tratar'?paraTratar.map(linha):abaEf==='todos'?chamados.map(linha):[
+      const base=abaEf==='tratar'?paraTratar.map(linha):abaEf==='todos'?[...chamados.map(linha),...producaoTodos.map(linhaProd)]:[
         ...chamados.filter(c=>c.aberto_por_id===meuId).map(linha),
         ...producao.map(p=>({id:'p:'+p.id,numero:chNum(p.numero,'producao'),area:'producao',titulo:p.titulo,prioridade:p.prioridade,status:p.status,prazo:p.prazo,responsavel:p.responsavel_nome,pessoa:null,criado:p.created_at,resolvido_em:p.resolvido_em,producao:p})),
       ];
@@ -16343,7 +16346,7 @@
         {verProd&&<ChModal titulo={<div><div style={{fontSize:11,color:C.muted}}>{chNum(verProd.numero,'producao')} · para Produção</div>{verProd.titulo}</div>} onFechar={()=>setVerProd(null)}>
           <div style={{display:'flex',flexDirection:'column',gap:10,fontSize:13}}>
             <div style={{display:'flex',gap:6}}>{chPill(CH_STATUS[verProd.status])}{chPill(CH_PRIO[verProd.prioridade])}{chAtrasado(verProd)&&chPill({bg:'#FEE2E2',fg:'#B91C1C'},'⚠ Atrasado')}</div>
-            <div style={{color:C.muted}}>Prazo {chData(verProd.prazo)} · Responsável {verProd.responsavel_nome||'—'}</div>
+            <div style={{color:C.muted}}>{verProd.aberto_por_nome?`Aberto por ${verProd.aberto_por_nome} · `:''}Prazo {chData(verProd.prazo)} · Responsável {verProd.responsavel_nome||'—'}</div>
             {verProd.descricao&&<div style={{whiteSpace:'pre-wrap'}}>{verProd.descricao}</div>}
             {verProd.resposta&&<div style={{border:'1px solid #86EFAC',background:'#F0FDF4',color:'#14532D',borderRadius:10,padding:12}}><b>Devolutiva{verProd.resolvido_por_nome?` de ${verProd.resolvido_por_nome}`:''}:</b><div style={{whiteSpace:'pre-wrap'}}>{verProd.resposta}</div></div>}
           </div>
